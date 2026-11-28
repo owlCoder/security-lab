@@ -4,7 +4,7 @@
 |---|---|
 | Tim | Tim 3 |
 | Zahtev | ACC-08 (US ACC-08-11, adapteri izvora atributa) |
-| Status | Razvojni izvori implementirani; pravi izvori čekaju vlasnike (poglavlje 3) |
+| Status | ACC-02 čitač spojen; razvojni izvori ostaju za module čiji adapteri još nisu dostupni (poglavlje 3) |
 | Projekat | `backend/Platform.Access` |
 | Student | PR 1/2023 Živanović Jovana |
 | Datum | 25. 11. 2026. |
@@ -52,7 +52,7 @@ Isprekidane linije su pravi izvori koji još ne postoje; do tada podatke daje se
 
 | # | Činjenica | Gde se traži (ugovor) | Pravi izvor (vlasnik) | Stanje | Dok ne stigne |
 |---|---|---|---|---|---|
-| S1 | Članstvo u kursu (uloga, status) | `IMembershipReader.GetAsync(accountId, courseId)` | `StoreMembershipReader` u `Platform.Membership` (tim ACC-02) | Implementiran u PR #172, čeka review/spajanje. Registruje se preko `AddMembership(...)` pre `AddAccessControl()`. Vraća članstvo samo za `Active`; za `Left`, `Suspended` i neupisanog korisnika vraća `null`. Greška baze propagira izuzetak, dok `SharedMembershipAdapter` vraća Offline i zatim Deny. | Seed (`InMemoryMembershipReader`) |
+| S1 | Članstvo u kursu (uloga, status) | `IMembershipReader.GetAsync(accountId, courseId)` | `StoreMembershipReader` u `Platform.Membership` (tim ACC-02) | Implementiran i spojen kroz PR #172. `AddMembership(...)` se poziva u `Program.cs` pre `AddAccessControl()`. Van Development-a registruje se `StoreMembershipReader`; čita članstvo iz baze bez keša i vraća ga samo za `Active`. Za `Left`, `Suspended` i neupisanog korisnika vraća `null`; greška baze propagira izuzetak, a host izlaz ostaje Deny. | Seed (`InMemoryMembershipReader`) |
 | S2 | Delegirane radnje saradnika | `CourseMembership.DelegatedActions` | Tim ACC-07 (`CourseDelegation`, grane `acc07/zadatak-*`) | Implementacija je u izradi i spaja se posle ACC-02. `StoreMembershipReader` vraća samo važeće i neopozvane delegacije po serverskom vremenu, bez keša. U `CourseMembership.DelegatedActions` se pune: `lab.read`, `attempt.read.course`, `attempt.review`, `audit.events.read`; ostale uloge imaju prazan skup. Rok potvrđen 01.12.2026. | Prazan skup: saradnik dobija `Deny` |
 | S3 | Kurs kome resurs pripada | `ResourceDescriptor.CourseId` (`IResourceAttributeResolver`); za kapiju G6 i `IResourceDescriptorResolver` | laboratory: `LabRevision.CourseId` (Laboratories); assignment: `Assignment.CourseId` (Tim 15); attempt: nema modula | Neutralan metod čitanja laboratorije po ID-u nije potvrđen. Dodele nemaju produkcionu implementaciju `IAssignmentRepository`. | Seed |
 | S4 | Vlasnik resursa | `ResourceDescriptor.OwnerId`; za kapiju G6 i `IResourceOwnershipResolver` | attempt: ATT modul (ne postoji). KT1 `AttemptSnapshot.OwnerId` je samo Development simulator. | Nema produkcionog izvora | Seed |
@@ -76,7 +76,7 @@ Ugovor v2 (`IResourceAttributeResolver`, `ResourceDescriptor`) je isporučen. Im
 
 | Vlasnik | Šta se traži | Interfejs / mesto |
 |---|---|---|
-| Tim ACC-02 | Spajanje grane ACC-02 u `main`; potvrda da čitač ostaje `IMembershipReader`; ponašanje za člana sa statusom `Left`/`Suspended` i kad baza nije dostupna | `StoreMembershipReader`, `AddMembership(...)` |
+| Tim ACC-02 | Završeno: production čitač je spojen i poznato je ponašanje za `Active`, `Left`, `Suspended`, neupisanog korisnika i nedostupnu bazu | `StoreMembershipReader`, `AddMembership(...)` |
 | Tim ACC-07 | Čitač vraća samo trenutno važeće delegacije (`RevokedAt == null && ExpiresAt > now`) kao ID-jeve radnji iz kataloga: `lab.read`, `attempt.read.course`, `attempt.review`, `audit.events.read` | `CourseMembership.DelegatedActions` |
 | Team21 | Neutralan način čitanja statusa kursa bez korisničkog konteksta | `CourseStatus` |
 | Tim 15 | Produkciona implementacija repozitorijuma dodela, izvor broja iskorišćenih pokušaja, potvrda granice roka (P1) | `IAssignmentRepository`, `Assignment.GetAvailability` |
@@ -144,7 +144,7 @@ Ako je pravi izvor članstva već registrovan, seed ga ne zamenjuje. Ako je regi
 
 **Napomena o demou:** nijedan endpoint u hostu ne koristi kursne akcije, pa se efekat seed-a trenutno vidi samo u testovima. HTTP demo čeka odluku iz poglavlja 7.
 
-**Sledeći koraci:** potvrda imena atributa sa SP i NT; zamena seed-a pravim adapterima kako stignu (ACC-02, ACC-07, Team21, Tim 15, Laboratories, ATT); regresija za `RevisionPermissions` i `CourseAuditReadPolicy` kad pravi čitač članstva zameni prazan; demo skripta.
+**Sledeći koraci:** završiti ACC-07 delegacije; potvrditi/implementirati preostale adaptere za Team21, Tim 15, Laboratories i ATT; održati regresiju za `RevisionPermissions` i `CourseAuditReadPolicy`; dodati ili proširiti ACC-08 HTTP demo.
 
 ## 9. Istorija izmena
 
