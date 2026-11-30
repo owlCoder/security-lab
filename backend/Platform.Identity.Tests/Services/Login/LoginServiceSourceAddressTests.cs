@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Platform.Api.Enums.Identity;
+using Platform.Api.Interfaces.Identity;
 using Platform.Api.Services.Identity;
 using Platform.Audit.Contracts;
 using Platform.Identity.Entities;
@@ -63,6 +64,9 @@ public sealed class LoginServiceSourceAddressTests
             _mfaCredentials.Object,
             new IdentityAuditProducer(
                 writer.Object, transactionalWriter.Object, NullLogger<IdentityAuditProducer>.Instance),
+            new Mock<IEmailSender>(MockBehavior.Strict).Object,
+            TimeProvider.System,
+            NullLogger<LoginService>.Instance,
             new Mock<IMfaPolicy>().Object);
     }
 

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Platform.Identity.Composition;
 using Platform.Identity.Interfaces;
 using Platform.Identity.Interfaces.Accounts;
@@ -32,7 +33,11 @@ public static class IdentityModule
     {
         var connectionString = configuration.GetConnectionString(ConnectionStringName);
 
-        services.AddDbContext<PlatformIdentityDbContext>(options => options.UseIdentityNpgsql(connectionString));
+        services.TryAddScoped<NpgsqlConnection>(_ =>
+            new NpgsqlConnection(connectionString ?? string.Empty));
+
+        services.AddDbContext<PlatformIdentityDbContext>((sp, options) =>
+            options.UseIdentityNpgsql(sp.GetRequiredService<NpgsqlConnection>()));
 
         // US-22: where the keys are kept and how they are encrypted at rest is set only by AddMfaKeyRing
         // (Program.cs), which needs the environment to refuse a start without a protected key ring.
@@ -71,6 +76,8 @@ public static class IdentityModule
         services.AddScoped<ICredentialStore, EfCredentialStore>();
         services.AddScoped<IAccountStatusReader, EfAccountStatusReader>();
         services.AddScoped<ICredentialVerifier, CredentialVerifier>();
+        services.AddScoped<IEmailConfirmationService, EmailConfirmationService>();
+        services.AddScoped<ISessionNotificationPreferences, SessionNotificationPreferences>();
         services.AddScoped<IdentityAuditProducer>();
         services.AddScoped<ISessionStore, SessionStore>();
         services.AddScoped<IMfaCredentialsStore, EfMfaCredentialsStore>();
@@ -88,6 +95,10 @@ public static class IdentityModule
 
         return services;
     }
+
+    internal static DbContextOptionsBuilder UseIdentityNpgsql(this DbContextOptionsBuilder options, NpgsqlConnection connection) =>
+        options.UseNpgsql(connection, npgsql =>
+            npgsql.MigrationsHistoryTable("__EFMigrationsHistory", PlatformIdentityDbContext.SchemaName));
 
     internal static DbContextOptionsBuilder UseIdentityNpgsql(this DbContextOptionsBuilder options, string? connectionString) =>
         options.UseNpgsql(connectionString, npgsql =>

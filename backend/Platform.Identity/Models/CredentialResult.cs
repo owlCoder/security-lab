@@ -10,7 +10,10 @@ public sealed record CredentialResult(
     AccountRole Role,
     Guid AccountId = default,
     AccountStatus Status = default,
-    bool IsLockedOut = false)
+    bool IsLockedOut = false,
+    string? Email = null,
+    bool EmailConfirmed = true,
+    bool NewSessionNotificationsEnabled = false)
 {
     // No valid account, so no role; the value is never read.
     public static CredentialResult Invalid { get; } = new(false, default);

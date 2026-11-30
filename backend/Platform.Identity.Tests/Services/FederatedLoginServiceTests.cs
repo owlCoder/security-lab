@@ -66,7 +66,7 @@ public class FederatedLoginServiceTests
             new IdentityAuditProducer(_audit.Object, Mock.Of<ITransactionalAuditWriter>(), NullLogger<IdentityAuditProducer>.Instance),
             _mfaPolicy.Object);
     }
-        
+
     // ---------- Success ----------
 
     [TestCase(FederatedLoginOutcome.Linked)]

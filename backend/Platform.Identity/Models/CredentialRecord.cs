@@ -9,4 +9,7 @@ public sealed record CredentialRecord(
     string? PasswordHash,
     AccountRole Role,
     int FailedLoginCount = 0,
-    DateTimeOffset? LockoutEnd = null);
+    DateTimeOffset? LockoutEnd = null,
+    string? Email = null,
+    bool EmailConfirmed = true,
+    bool NewSessionNotificationsEnabled = false);
