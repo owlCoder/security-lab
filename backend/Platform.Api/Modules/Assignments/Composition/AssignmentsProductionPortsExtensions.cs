@@ -59,7 +59,8 @@ public static class AssignmentsProductionPortsExtensions
         services.Replace(ServiceDescriptor.Singleton<IAssignmentFactsReader>(sp =>
             new PostgresAssignmentFactsReader(
                 sp.GetRequiredService<AssignmentsDataSource>().Value,
-                sp.GetRequiredService<TimeProvider>())));
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IAttemptCounter>())));
         services.Replace(ServiceDescriptor.Singleton<IAttemptCounter>(sp =>
             new PostgresAttemptCounter(
                 sp.GetRequiredService<AssignmentsDataSource>().Value)));

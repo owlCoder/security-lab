@@ -10,4 +10,5 @@ public sealed record AssignmentFacts(
     string CourseId,
     AssignmentAvailability Availability,
     DateTimeOffset EffectiveDueAtUtc,
-    int MaxAttempts);
+    int MaxAttempts,
+    int UsedAttempts);

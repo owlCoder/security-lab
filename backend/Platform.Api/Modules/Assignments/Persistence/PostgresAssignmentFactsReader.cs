@@ -12,7 +12,8 @@ namespace Platform.Api.Modules.Assignments.Persistence;
 /// </summary>
 public sealed class PostgresAssignmentFactsReader(
     NpgsqlDataSource dataSource,
-    TimeProvider timeProvider) : IAssignmentFactsReader
+    TimeProvider timeProvider,
+    IAttemptCounter attemptCounter) : IAssignmentFactsReader
 {
     public async ValueTask<AssignmentFacts?> GetAsync(
         Guid assignmentId,
@@ -41,28 +42,36 @@ public sealed class PostgresAssignmentFactsReader(
         command.Parameters.AddWithValue("assignment", assignmentId);
         command.Parameters.AddWithValue("student", studentId);
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-            return null;
+        Assignment assignment;
+        DateTimeOffset? individualDueAtUtc;
 
-        var assignment = new Assignment(
-            assignmentId,
-            reader.GetString(0),
-            reader.GetString(1),
-            reader.IsDBNull(2) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(2),
-            reader.GetFieldValue<DateTimeOffset>(3),
-            reader.GetInt32(4),
-            reader.GetBoolean(5),
-            (AssignmentStatus)reader.GetInt16(6));
-        var individualDueAtUtc = reader.IsDBNull(7)
-            ? (DateTimeOffset?)null
-            : reader.GetFieldValue<DateTimeOffset>(7);
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+                return null;
+
+            assignment = new Assignment(
+                assignmentId,
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.IsDBNull(2) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(2),
+                reader.GetFieldValue<DateTimeOffset>(3),
+                reader.GetInt32(4),
+                reader.GetBoolean(5),
+                (AssignmentStatus)reader.GetInt16(6));
+            individualDueAtUtc = reader.IsDBNull(7)
+                ? (DateTimeOffset?)null
+                : reader.GetFieldValue<DateTimeOffset>(7);
+        }
+
+        var usedAttempts = await attemptCounter.CountAsync(assignmentId, studentId, cancellationToken);
 
         return new AssignmentFacts(
             assignment.Id,
             assignment.CourseId,
             assignment.GetAvailability(timeProvider.GetUtcNow(), individualDueAtUtc),
             assignment.GetEffectiveDueAtUtc(individualDueAtUtc),
-            assignment.MaxAttempts);
+            assignment.MaxAttempts,
+            usedAttempts);
     }
 }

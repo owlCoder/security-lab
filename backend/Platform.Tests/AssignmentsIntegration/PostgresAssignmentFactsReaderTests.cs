@@ -46,7 +46,8 @@ public sealed class PostgresAssignmentFactsReaderTests
         await AddOverrideAsync(assignment.Id, individualDue, due);
         var reader = new PostgresAssignmentFactsReader(
             _dataSource,
-            new FixedTimeProvider(due.AddHours(1)));
+            new FixedTimeProvider(due.AddHours(1)),
+            new PostgresAttemptCounter(_dataSource));
 
         var facts = await reader.GetAsync(assignment.Id, Student);
 
@@ -65,7 +66,7 @@ public sealed class PostgresAssignmentFactsReaderTests
     {
         var due = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
         var assignment = await AddAssignmentAsync(due, maxAttempts: 1);
-        var reader = new PostgresAssignmentFactsReader(_dataSource, new FixedTimeProvider(due));
+        var reader = new PostgresAssignmentFactsReader(_dataSource, new FixedTimeProvider(due), new PostgresAttemptCounter(_dataSource));
 
         var facts = await reader.GetAsync(assignment.Id, Student);
 
@@ -75,7 +76,7 @@ public sealed class PostgresAssignmentFactsReaderTests
     [Test]
     public async Task Facts_UnknownAssignment_ReturnsNull()
     {
-        var reader = new PostgresAssignmentFactsReader(_dataSource, TimeProvider.System);
+        var reader = new PostgresAssignmentFactsReader(_dataSource, TimeProvider.System, new PostgresAttemptCounter(_dataSource));
         Assert.That(await reader.GetAsync(Guid.NewGuid(), Student), Is.Null);
     }
 
@@ -96,7 +97,7 @@ public sealed class PostgresAssignmentFactsReaderTests
     [Test]
     public void Readers_RejectInvalidKeys()
     {
-        var facts = new PostgresAssignmentFactsReader(_dataSource, TimeProvider.System);
+        var facts = new PostgresAssignmentFactsReader(_dataSource, TimeProvider.System, new PostgresAttemptCounter(_dataSource));
         var counter = new PostgresAttemptCounter(_dataSource);
 
         Assert.Multiple(() =>
@@ -107,6 +108,41 @@ public sealed class PostgresAssignmentFactsReaderTests
         });
     }
 
+    [Test]
+    public async Task Facts_ReportUsedAttempts_ZeroWithoutRow_AndStartedCountOtherwise()
+    {
+        var due = DateTimeOffset.UtcNow.AddDays(1);
+        var assignment = await AddAssignmentAsync(due, maxAttempts: 3);
+        var reader = new PostgresAssignmentFactsReader(_dataSource, TimeProvider.System, new PostgresAttemptCounter(_dataSource));
+
+        var before = await reader.GetAsync(assignment.Id, Student);
+        Assert.That(before!.UsedAttempts, Is.Zero);
+
+        await _attempts.TryStartAsync(assignment.Id, Student, assignment.PublishedLabRevisionId, assignment.MaxAttempts, Guid.NewGuid());
+        await _attempts.TryStartAsync(assignment.Id, Student, assignment.PublishedLabRevisionId, assignment.MaxAttempts, Guid.NewGuid());
+
+        var after = await reader.GetAsync(assignment.Id, Student);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after!.UsedAttempts, Is.EqualTo(2));
+            Assert.That(after.MaxAttempts, Is.EqualTo(3));
+        });
+    }
+
+    [Test]
+    public async Task Readers_WhenDatabaseIsUnavailable_PropagateErrorInsteadOfReturningZero()
+    {
+        await using var brokenDataSource = NpgsqlDataSource.Create(
+            "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=2;Command Timeout=2");
+        var counter = new PostgresAttemptCounter(brokenDataSource);
+        var facts = new PostgresAssignmentFactsReader(brokenDataSource, TimeProvider.System, counter);
+
+        Assert.Multiple(() =>
+        {
+            Assert.CatchAsync<Exception>(async () => await counter.CountAsync(Guid.NewGuid(), Student));
+            Assert.CatchAsync<Exception>(async () => await facts.GetAsync(Guid.NewGuid(), Student));
+        });
+    }
     private async Task<Assignment> AddAssignmentAsync(DateTimeOffset dueAtUtc, int maxAttempts)
     {
         var assignment = new Assignment(Guid.NewGuid(), Course, "revision-15", null, dueAtUtc, maxAttempts);
