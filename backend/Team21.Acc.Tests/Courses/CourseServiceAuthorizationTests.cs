@@ -216,7 +216,7 @@ public class CourseServiceAuthorizationTests
     private async Task<Course> SeedCourseAsync(string code)
     {
         await using var db = NewDb();
-        var course = new Course(code, "Course " + code, "Istorija kursa", Guid.NewGuid());
+        var course = TestCourses.New(code, "Course " + code, "Istorija kursa", Guid.NewGuid());
         db.Courses.Add(course);
         await db.SaveChangesAsync();
         return course;
