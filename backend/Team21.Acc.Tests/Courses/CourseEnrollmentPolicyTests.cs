@@ -136,7 +136,7 @@ public class CourseEnrollmentPolicyTests
     private async Task<Course> AddCourseAsync(string code, bool archive = false)
     {
         await using var db = new CoursesDbContext(_options);
-        var course = new Course(code, $"Course {code}", null, ManagerId);
+        var course = TestCourses.New(code, $"Course {code}", null, ManagerId);
         if (archive)
             course.Archive(ManagerId);
 

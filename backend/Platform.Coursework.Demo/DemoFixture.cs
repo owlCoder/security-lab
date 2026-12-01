@@ -82,8 +82,8 @@ internal sealed class DemoFixture : IAsyncDisposable
         await using (var courses = Catalog())
         {
             await courses.Database.MigrateAsync(ct);
-            courses.Courses.Add(new Course("LIVE-A", "Live catalog course A", "Isolated KT2 fixture", RootA) { Id = CourseA });
-            courses.Courses.Add(new Course("LIVE-B", "Live catalog course B", "Isolated KT2 fixture", RootB) { Id = CourseB });
+            courses.Courses.Add(Course.Create("LIVE-A", "Live catalog course A", "Isolated KT2 fixture", RootA, CourseA).Value!);
+            courses.Courses.Add(Course.Create("LIVE-B", "Live catalog course B", "Isolated KT2 fixture", RootB, CourseB).Value!);
             await courses.SaveChangesAsync(ct);
         }
         // Use the real operator executable, including its normal argument/configuration handling.

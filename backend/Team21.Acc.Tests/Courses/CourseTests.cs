@@ -1,3 +1,4 @@
+using Team21.Acc.Core.Common;
 using Team21.Acc.Core.Courses;
 
 namespace Team21.Acc.Tests.Courses;
@@ -8,8 +9,10 @@ public class CourseTests
     public void NewCourseHasStableIdentityAndAllowsEnrollment()
     {
         var actor = Guid.NewGuid();
-        var course = new Course(" oib-2026 ", "  OIB  ", "  Vežbe  ", actor);
+        var result = Course.Create(" oib-2026 ", "  OIB  ", "  Vežbe  ", actor);
 
+        Assert.That(result.IsSuccess, Is.True);
+        var course = result.Value!;
         Assert.Multiple(() =>
         {
             Assert.That(course.Id, Is.Not.EqualTo(Guid.Empty));
@@ -24,56 +27,70 @@ public class CourseTests
         });
     }
 
+    [Test]
+    public void FixedIdIsKept()
+    {
+        var id = Guid.NewGuid();
+        Assert.That(Course.Create("OIB", "OIB", null, Guid.NewGuid(), id).Value!.Id, Is.EqualTo(id));
+        AssertValidation(Course.Create("OIB", "OIB", null, Guid.NewGuid(), Guid.Empty), "A course id must not be empty.");
+    }
+
     [TestCase(null)]
     [TestCase("")]
     [TestCase(" \t\n")]
     public void EmptyNameIsRejected(string? name) =>
-        Assert.Throws(Is.InstanceOf<ArgumentException>(), () => new Course("OIB", name!, null, Guid.NewGuid()));
+        AssertValidation(Course.Create("OIB", name, null, Guid.NewGuid()), "Course name is required.");
 
     [TestCase(null)]
     [TestCase("")]
     [TestCase(" \t\n")]
     public void EmptyCodeIsRejected(string? code) =>
-        Assert.Throws(Is.InstanceOf<ArgumentException>(), () => new Course(code!, "OIB", null, Guid.NewGuid()));
+        AssertValidation(Course.Create(code, "OIB", null, Guid.NewGuid()), "Course code is required.");
 
     [Test]
     public void LengthLimitsAreEnforced()
     {
-        Assert.DoesNotThrow(() => new Course(new string('C', Course.MaxCodeLength), new string('n', Course.MaxNameLength),
-            new string('d', Course.MaxDescriptionLength), Guid.NewGuid()));
-        Assert.Throws<ArgumentException>(() => new Course("OIB", new string('n', Course.MaxNameLength + 1),
-            null, Guid.NewGuid()));
-        Assert.Throws<ArgumentException>(() => new Course("OIB", "OIB",
-            new string('d', Course.MaxDescriptionLength + 1), Guid.NewGuid()));
-        Assert.Throws<ArgumentException>(() => new Course(new string('C', Course.MaxCodeLength + 1),
-            "OIB", null, Guid.NewGuid()));
+        Assert.That(Course.Create(new string('C', Course.MaxCodeLength), new string('n', Course.MaxNameLength),
+            new string('d', Course.MaxDescriptionLength), Guid.NewGuid()).IsSuccess, Is.True);
+        AssertValidation(Course.Create("OIB", new string('n', Course.MaxNameLength + 1), null, Guid.NewGuid()),
+            "Course name is too long.");
+        AssertValidation(Course.Create("OIB", "OIB", new string('d', Course.MaxDescriptionLength + 1), Guid.NewGuid()),
+            "Course description is too long.");
+        AssertValidation(Course.Create(new string('C', Course.MaxCodeLength + 1), "OIB", null, Guid.NewGuid()),
+            "Course code is too long.");
     }
 
     [Test]
     public void DescriptionIsOptional() =>
-        Assert.That(new Course("OIB", "OIB", null, Guid.NewGuid()).Description, Is.Empty);
+        Assert.That(Course.Create("OIB", "OIB", null, Guid.NewGuid()).Value!.Description, Is.Empty);
 
     [Test]
     public void CreatorAndArchiveActorAreRequired()
     {
-        Assert.Throws<ArgumentException>(() => new Course("OIB", "OIB", null, Guid.Empty));
-        var course = new Course("OIB", "OIB", null, Guid.NewGuid());
-        Assert.Throws<ArgumentException>(() => course.Archive(Guid.Empty));
+        AssertValidation(Course.Create("OIB", "OIB", null, Guid.Empty), "A course creator is required.");
+
+        var course = TestCourses.New("OIB", "OIB", null, Guid.NewGuid());
+        var archived = course.Archive(Guid.Empty);
+
+        Assert.That(archived.IsFailure, Is.True);
+        Assert.That(archived.Error!.Type, Is.EqualTo(ErrorType.Validation));
+        Assert.That(course.Status, Is.EqualTo(CourseStatus.Active));
         Assert.That(course.CanEnroll, Is.True);
     }
 
     [Test]
     public void ArchiveDisallowsNewEnrollmentAndPreservesCourseData()
     {
-        var course = new Course("OIB", "OIB", "Istorija", Guid.NewGuid());
+        var course = TestCourses.New("OIB", "OIB", "Istorija", Guid.NewGuid());
         var original = (course.Id, course.Code, course.Name, course.Description, course.CreatedBy, course.CreatedAt);
         var actor = Guid.NewGuid();
         var before = DateTime.UtcNow;
 
-        course.Archive(actor);
+        var result = course.Archive(actor);
 
         Assert.Multiple(() =>
         {
+            Assert.That(result.IsSuccess, Is.True);
             Assert.That(course.Status, Is.EqualTo(CourseStatus.Archived));
             Assert.That(course.CanEnroll, Is.False);
             Assert.That(course.IsDeleted, Is.False);
@@ -91,20 +108,34 @@ public class CourseTests
     [Test]
     public void RepeatedArchiveKeepsOriginalActorAndTime()
     {
-        var course = new Course("OIB", "OIB", null, Guid.NewGuid());
+        var course = TestCourses.New("OIB", "OIB", null, Guid.NewGuid());
         course.Archive(Guid.NewGuid());
         var original = (course.ArchivedAt, course.ArchivedBy, course.UpdatedBy);
 
-        course.Archive(Guid.NewGuid());
+        var again = course.Archive(Guid.NewGuid());
 
+        Assert.That(again.IsSuccess, Is.True);
         Assert.That((course.ArchivedAt, course.ArchivedBy, course.UpdatedBy), Is.EqualTo(original));
     }
 
     [Test]
     public void SoftDeletedCourseDoesNotAllowEnrollmentOrArchiving()
     {
-        var course = new Course("OIB", "OIB", null, Guid.NewGuid()) { IsDeleted = true };
+        var course = TestCourses.New("OIB", "OIB", null, Guid.NewGuid());
+        course.IsDeleted = true;
+
+        var result = course.Archive(Guid.NewGuid());
+
         Assert.That(course.CanEnroll, Is.False);
-        Assert.Throws<InvalidOperationException>(() => course.Archive(Guid.NewGuid()));
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error!.Type, Is.EqualTo(ErrorType.Conflict));
+        Assert.That(course.Status, Is.EqualTo(CourseStatus.Active));
+    }
+
+    private static void AssertValidation(Result<Course> result, string message)
+    {
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error!.Type, Is.EqualTo(ErrorType.Validation));
+        Assert.That(result.Error.Message, Is.EqualTo(message));
     }
 }

@@ -41,7 +41,7 @@ public class CourseServiceTests
     public async Task GetCourse_AllowedUser_ReturnsCourse()
     {
         // Arrange
-        var course = new Course(
+        var course = TestCourses.New(
             "GET-TEST",
             "Networking Fundamentals",
             "Introduction to networking",
@@ -73,10 +73,10 @@ public class CourseServiceTests
     public async Task GetCourses_ReturnsSortedCoursesIncludingArchived()
     {
         // Arrange
-        var courseB = new Course(
+        var courseB = TestCourses.New(
             "B-COURSE", "Second Course", null, ManagerId);
 
-        var courseA = new Course(
+        var courseA = TestCourses.New(
             "A-COURSE", "First Course", null, ManagerId);
 
         courseB.Archive(ManagerId);
@@ -112,7 +112,7 @@ public class CourseServiceTests
     [Test]
     public async Task GetCourse_AnonymousUser_ReturnsUnauthorized()
     {
-        var course = new Course(
+        var course = TestCourses.New(
             "PRIVATE-101", "Private Course", null, ManagerId);
 
         _db.Courses.Add(course);
@@ -151,7 +151,7 @@ public class CourseServiceTests
     [Test]
     public async Task GetCourse_UserWithoutPermission_ReturnsNotFound()
     {
-        var course = new Course(
+        var course = TestCourses.New(
             "SECRET-101", "Protected Course", null, ManagerId);
 
         _db.Courses.Add(course);
@@ -168,7 +168,7 @@ public class CourseServiceTests
     [Test]
     public async Task GetCourses_UserWithoutPermission_ReturnsEmptyList()
     {
-        var course = new Course(
+        var course = TestCourses.New(
             "HIDDEN-101", "Hidden Course", null, ManagerId);
 
         _db.Courses.Add(course);
@@ -187,7 +187,7 @@ public class CourseServiceTests
     public async Task GetCourse_ArchivedCourse_IsStillReadable()
     {
         // Arrange
-        var course = new Course(
+        var course = TestCourses.New(
             "ARCHIVED-GET",
             "Archived Networking Course",
             null,
@@ -221,10 +221,10 @@ public class CourseServiceTests
     public async Task GetCourses_OnlyReturnsAuthorizedCourses()
     {
         // Arrange
-        var allowedCourse = new Course(
+        var allowedCourse = TestCourses.New(
             "ALLOWED-101", "Allowed Course", null, ManagerId);
 
-        var hiddenCourse = new Course(
+        var hiddenCourse = TestCourses.New(
             "HIDDEN-102", "Hidden Course", null, ManagerId);
 
         _db.Courses.AddRange(allowedCourse, hiddenCourse);
@@ -336,7 +336,7 @@ public class CourseServiceTests
     public async Task Create_DuplicateCode_ReturnsConflict()
     {
         _db.Courses.Add(
-            new Course("TEST", "Original Course", null, ManagerId));
+            TestCourses.New("TEST", "Original Course", null, ManagerId));
 
         await _db.SaveChangesAsync();
 
@@ -352,7 +352,7 @@ public class CourseServiceTests
     [Test]
     public async Task Archive_ValidRequest_ArchivesCourse()
     {
-        var course = new Course(
+        var course = TestCourses.New(
             "ARCHIVE-TEST",
             "Archive Test",
             null,
@@ -383,7 +383,7 @@ public class CourseServiceTests
     [Test]
 public async Task Archive_UserWithoutPermission_ReturnsNotFound()
 {
-    var course = new Course(
+    var course = TestCourses.New(
         "ARCHIVE-DENIED",
         "Protected Course",
         null,
@@ -468,7 +468,7 @@ public async Task Archive_NonExistingCourse_ReturnsNotFound()
 [Test]
 public async Task Archive_Twice_IsIdempotent()
 {
-    var course = new Course(
+    var course = TestCourses.New(
         "ARCHIVE-TWICE",
         "Idempotency Test",
         null,

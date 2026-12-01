@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using Team21.Acc.Core.Common;
 using Team21.Acc.Core.Courses;
 using Team21.Acc.Core.Interfaces;
+using Team21.Acc.Infrastructure.Common;
 using Team21.Acc.Infrastructure.Courses.Data;
 
 namespace Team21.Acc.Infrastructure.Courses.Services;
@@ -16,6 +16,9 @@ public sealed class CourseService : ICourseService
     private readonly ICurrentActor _actor;
     private readonly ICourseAuthorization _authorization;
     private readonly IAuditTrail _audit;
+
+    private const string CodeUniqueIndex = "IX_Courses_Code";
+    private static readonly Error CodeTaken = Error.Conflict("Course code already exists.");
 
     public CourseService(
         ICoursesDbContext context,
@@ -46,49 +49,26 @@ public sealed class CourseService : ICourseService
             return Error.Forbidden("Not allowed to create courses.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.Code))
-            return Error.Validation("Course code is required.");
+        // The domain validates and normalizes; a bad request comes back as a Validation error
+        var created = Course.Create(request.Code, request.Name, request.Description, userId);
+        if (created.IsFailure)
+            return created.Error!;
 
-        if (string.IsNullOrWhiteSpace(request.Name))
-            return Error.Validation("Course name is required.");
+        var course = created.Value!;
 
-        var code = request.Code.Trim().ToUpperInvariant();
-        var name = request.Name.Trim();
-        var description = request.Description?.Trim() ?? string.Empty;
-
-        if (code.Length > Course.MaxCodeLength)
-            return Error.Validation("Course code is too long.");
-
-        if (name.Length > Course.MaxNameLength)
-            return Error.Validation("Course name is too long.");
-
-        if (description.Length > Course.MaxDescriptionLength)
-            return Error.Validation("Course description is too long.");
-
-        // The unique index below still catches two creates racing each other
+        // Friendly answer for the common case; the unique index still decides when two creates race
         var exists = await _context.Courses
-            .AnyAsync(course => course.Code == code, cancellationToken);
+            .AnyAsync(existing => existing.Code == course.Code, cancellationToken);
 
         if (exists)
-            return Error.Conflict("Course code already exists.");
-
-        var course = new Course(code, name, description, userId);
+            return CodeTaken;
 
         _context.Courses.Add(course);
 
-        try
-        {
-            await _context.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex) when (
-            ex.InnerException is PostgresException
-            {
-                SqlState: PostgresErrorCodes.UniqueViolation,
-                ConstraintName: "IX_Courses_Code"
-            })
-        {
-            return Error.Conflict("Course code already exists.");
-        }
+        var saved = await _context.SaveChangesAsResultAsync(
+            CodeTaken, CodeUniqueIndex, cancellationToken);
+        if (saved.IsFailure)
+            return saved.Error!;
 
         await _audit.RecordAsync("course.create", course.Id, AuditOutcome.Success, cancellationToken);
 
@@ -125,17 +105,16 @@ public sealed class CourseService : ICourseService
         if (course.Status == CourseStatus.Archived)
             return Result.Success();
 
-        course.Archive(userId);
+        var archived = course.Archive(userId);
+        if (archived.IsFailure)
+            return archived;
 
-        try
-        {
-            await _context.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Error.Conflict(
-                "Course was modified concurrently. Please retry.");
-        }
+        // Status is a concurrency token: a parallel archive makes this a Conflict, never an overwrite
+        var saved = await _context.SaveChangesAsResultAsync(
+            Error.Conflict("Course was modified concurrently. Please retry."),
+            cancellationToken: cancellationToken);
+        if (saved.IsFailure)
+            return saved;
 
         await _audit.RecordAsync("course.archive", course.Id, AuditOutcome.Success, cancellationToken);
 
