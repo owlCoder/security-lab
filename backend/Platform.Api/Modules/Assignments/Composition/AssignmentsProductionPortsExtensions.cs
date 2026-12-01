@@ -56,6 +56,14 @@ public static class AssignmentsProductionPortsExtensions
             new PostgresAttemptStore(
                 sp.GetRequiredService<AssignmentsDataSource>().Value,
                 sp.GetRequiredService<TimeProvider>())));
+        services.Replace(ServiceDescriptor.Singleton<IAssignmentFactsReader>(sp =>
+            new PostgresAssignmentFactsReader(
+                sp.GetRequiredService<AssignmentsDataSource>().Value,
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IAttemptCounter>())));
+        services.Replace(ServiceDescriptor.Singleton<IAttemptCounter>(sp =>
+            new PostgresAttemptCounter(
+                sp.GetRequiredService<AssignmentsDataSource>().Value)));
         services.Replace(ServiceDescriptor.Scoped<IDeadlineExtensionStore>(sp =>
             new PostgresDeadlineExtensionStore(
                 sp.GetRequiredService<AssignmentsDataSource>().Value,
