@@ -1,6 +1,5 @@
 using Platform.Api.Modules.Laboratories.Domain;
 using Platform.LabVisibility.Contracts;
-using Platform.LabVisibility.Domain;
 
 namespace Platform.Api.Modules.Laboratories.Application;
 
@@ -116,7 +115,7 @@ public sealed class LaboratoryService(
 
         // Objavljenost se pita samo za studenta kursa; nastavniku i ostalima nije potrebna.
         bool isPublished = role == CourseRole.Student
-            && await IsPublishedAsync(laboratory, cancellationToken);
+            && (await LaboratoryPublication.GetPublishedContentAsync(publicContent, laboratory, cancellationToken)) is not null;
 
         LabOpenDecision decision = LabOpenPolicy.DecideOpen(
             laboratory.CourseId, role, isCreator: laboratory.CreatedBy == callerId.Value, isPublished);
@@ -182,21 +181,4 @@ public sealed class LaboratoryService(
     // Brza provera pre domena; konacno pravilo (obavezan, najvise 200 znakova) je u Laboratory.
     private static bool IsAcceptableTitle(string? title) =>
         !string.IsNullOrWhiteSpace(title) && title.Trim().Length <= Laboratory.MaxTitleLength;
-
-    // Objavljena = laboratorija nije arhivirana, a javni sadrzaj postoji, odnosi se na ISTU laboratoriju,
-    // stanje je Published i pripada ISTOM kursu (isto kao provera u CompetencyLinkService, PRG-04).
-    private async Task<bool> IsPublishedAsync(Laboratory laboratory, CancellationToken cancellationToken)
-    {
-        if (laboratory.Status == LabStatus.Archived)
-        {
-            return false;
-        }
-
-        LabPublicContent? content = await publicContent.GetAsync(laboratory.Id, cancellationToken);
-
-        return content is not null
-            && content.LabId == laboratory.Id
-            && content.State == LabVisibilityState.Published
-            && content.CourseId == laboratory.CourseId;
-    }
 }
