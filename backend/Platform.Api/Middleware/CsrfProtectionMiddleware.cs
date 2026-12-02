@@ -1,9 +1,10 @@
 using Microsoft.AspNetCore.Antiforgery;
-using Platform.Access.AspNet;
-using Platform.Api.Interfaces.Identity;
+using Platform.Access.Middleware;
 using Platform.Api.Modules.Identity.Federation;
 using Platform.Api.Security.IdentityAccess;
 using Platform.Api.Services.Identity;
+using Platform.Identity.Interfaces.Sessions;
+using Platform.Identity.Services.Sessions;
 
 namespace Platform.Api.Middleware;
 
@@ -78,9 +79,10 @@ public sealed class CsrfProtectionMiddleware(RequestDelegate next, ILogger<CsrfP
             || HttpMethods.IsOptions(method) || HttpMethods.IsTrace(method))
             return Requirement.None;
 
-        // The OIDC handler answers its callback itself (no endpoint is mapped there). It is a cross-site form POST
-        // from the provider, protected by state, nonce and PKCE; with a same-site provider it would carry our cookie.
-        // Same comparison as the handler (PathString, ignoring case).
+        // The OIDC handler processes its callback directly, without a mapped endpoint.
+        // The current OIDC configuration uses response_mode=query, so the callback is a GET request.
+        // OIDC correlation and nonce validation are handled by the authentication middleware.
+        // The callback remains a documented exception to platform CSRF protection.
         if (context.Request.Path == OidcFederationExtensions.CallbackPath)
             return Requirement.None;
 

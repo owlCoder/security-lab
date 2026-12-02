@@ -168,12 +168,21 @@ with `EventIdConflict` and never replaces the stored record.
    change. Without `Recorded`, the transaction MUST NOT commit and the response MUST be `503`.
 6. **Rejected MFA attempts:** a rejection MUST stay a rejection even when the audit write fails.
    An audit failure MUST NOT turn a denied attempt into a successful operation.
+7. **Account creation (IDN-01, proposed agreement):** write `account.created` with `Success`
+   through `ITransactionalAuditWriter` in the same database transaction as the new account.
+   Without `Recorded`, do not commit. Confirm creation only after commit succeeds. If a database
+   failure prevents confirmation of the commit, return `503`; the outcome may be unknown, so
+   the client should verify whether the account exists before retrying. Invalid input and
+   identifier conflicts produce a separate `Failure` audit attempt without a resource. If that
+   audit attempt fails, retain the refusal and log a diagnostic without sensitive data.
+   Team 12 confirmation of this integration remains pending.
 
 ## Identity producer methods (US-23)
 
 | Method | Event type | Outcome | Allowed `reasonCode` |
 |-|-|-|-|
 | `MfaEnrollmentStartedAsync` | `auth.mfa.enrollment.started` | Success | none |
+| `MfaEnrollmentRefusedAsync` | `auth.mfa.enrollment.started` | Failure | required: `invalid_password`, `account_locked` (IDN-06 step-up, #252) |
 | `MfaEnabledAsync` | `auth.mfa.enabled` | Success | none |
 | `MfaEnableFailedAsync` | `auth.mfa.enabled` | Failure | required: `invalid_code`, `no_valid_enrollment`, `already_enabled`, `invalid_enrollment`, `session_inactive` |
 | `MfaVerifiedAsync` | `auth.mfa.verified` | Success | none |
@@ -197,30 +206,35 @@ rejected backup code or an attempt-limit denial.
 
 | Event type | Producer (requirement) | Outcomes | Actor | Course | Resource | Allowed details |
 |-|-|-|-|-|-|-|
-| `auth.login` | Identity (IDN-02) | Success, Failure | Success: `User`. Failure: `Anonymous`, or `User` when the credentials were valid but the account is not active | forbidden | optional `Account` (the account that logged in) | `reasonCode`, `sourceAddress` |
+| `auth.login` | Identity (IDN-02) | Success, Failure | Success: `User`. Failure: `Anonymous`, or `User` once the credentials are verified (inactive account, MFA state or session unavailable) | forbidden | optional `Account` (the account that logged in, or the locked or refused target) | `reasonCode`, `sourceAddress` |
 | `auth.logout` | Identity (IDN-02) | Success | `User` | forbidden | none | none |
 | `auth.login.throttled` | Identity (IDN-05) | Denied | `Anonymous` | forbidden | none | none |
 | `auth.mfa.throttled` | Identity (IDN-05, SEC-04 HTTP limit) | Denied | `Anonymous` | forbidden | none | none |
-| `auth.mfa.enrollment.started` | Identity (IDN-06) | Success | `User` | forbidden | `Account` (required) | none |
+| `auth.mfa.enrollment.started` | Identity (IDN-06) | Success, Failure | `User` | forbidden | `Account` (required) | `reasonCode` required on Failure: `invalid_password`, `account_locked` |
 | `auth.mfa.enabled` | Identity (IDN-06) | Success, Failure | `User` | forbidden | `Account` (required) | `reasonCode` required on Failure: `invalid_code`, `no_valid_enrollment`, `already_enabled`, `invalid_enrollment`, `session_inactive` |
 | `auth.mfa.verified` | Identity (IDN-06) | Success, Failure, Denied | `User` (recognized after password verification, MFA-pending session) | forbidden | `Account` (required) | `reasonCode` required on Failure: `invalid_code`, `replayed_code`, `invalid_secret`, `session_inactive`; on Denied: `attempt_limit` |
 | `auth.session.revoked` | Identity (IDN-07) | Success, Failure | `User` | forbidden | `Account` (required) | `revocationCause` (`user_request`, `mfa_attempts_exceeded`), `revokedHandle` (optional), `reasonCode` (Failure only, free Code) |
 | `account.status.changed` | Identity (IDN-03), Admin (ADM-01) | Success, Denied, Failure | `User` or `Anonymous` (Denied, not logged in) | forbidden | `Account` (required) | `oldStatus`, `newStatus`, `reasonCode` |
 | `account.unlocked` | Identity (IDN-05, administrator unlock) | Success, Denied, Failure | `User` or `Anonymous` (Denied, not logged in) | forbidden | `Account` (required) | `lockoutEnd`, optional `lockoutKind` = `password`, `mfa`, `both` (both fields Success only), `reasonCode` |
+| `account.created` | Identity (IDN-01, administrator creates an account), Admin (ADM-01) | Success, Denied, Failure | `User` or `Anonymous` (Denied, not logged in) | forbidden | `Account` (optional: Success names the new account, a refusal has none) | `reasonCode` required on Failure: `invalid_email`, `weak_password`, `identifier_taken`. The e-mail is never recorded |
 | `session.rotated` | Session security, Team 09 (IDN-11) | Success, Denied, Failure | `User` | forbidden | `Account` (required) | `trigger`, `reasonCode` |
 | `course.member.role.changed` | Memberships, Team 10 (ACC-02 enrollment), Memberships (ACC-03) | Success, Denied, Failure | `User` or `Anonymous` (Denied) | required | `Account` (required) | `oldRole`, `newRole`, `reasonCode` |
 | `course.delegation.granted` | Memberships (ACC-07) | Success, Denied, Failure | `User` or `Anonymous` (Denied) | required | `Account` (required) | `action`, `delegationId`, `reasonCode` |
 | `course.delegation.revoked` | Memberships (ACC-07) | Success, Denied, Failure | `User` or `Anonymous` (Denied) | required | `Account` (required) | `action`, `delegationId`, `reasonCode` |
 | `course.delegation.expired` | Memberships (ACC-07), background job | Success | `Service` | required | `Account` (required) | `action`, `delegationId` |
 | `access.denied` | Access, Team 3 (ACC-05), through the host adapter | Denied | `User` or `Anonymous` | optional, only from a trusted resource resolver | optional | `action`, `denialReason`, `policyId`, `policyVersion` |
-| `lab.visibility.accessed` | Lab visibility, Team 6 (AUT-04, AUT-07) | Success, Denied, Failure | Success, Failure: `User` or `Service` (evaluator). Denied: `User`, `Service` or `Anonymous` | optional, only from a trusted resource resolver (`LabPublicContent.CourseId`) | none | `action` and `laboratoryId` (both required), `reasonCode`. A successful `lab.student.view` is not a mandatory audit record (application log only). |
+| `lab.visibility.accessed` | Lab visibility, Team 6 (AUT-04, AUT-07) | Success, Denied, Failure | Success, Failure: `User` or `Service` (evaluator, publication sync). Denied: `User`, `Service` or `Anonymous` | optional, only from a trusted resource resolver (`LabPublicContent.CourseId`) | none | `action` and `laboratoryId` (both required), `reasonCode`. A successful `lab.student.view` is not a mandatory audit record (application log only). `action` is one of `LabVisibilityActions.Audited`: the four access actions plus `lab.publication.publish` and `lab.publication.archive` (AUT-07-2). A rejected publication is `Denied` with `reasonCode` `key_incomplete`, `invalid_transition` or `state_changed`, because a rule refused the attempt. A state change without a user is recorded as the `Service` actor `PublicationSyncPrincipal`. |
 | `audit.events.viewed` | Audit (AUD-06) | Success | `User` | required | `Course` (required) | `filterType`, `filterOutcome`, `filterFrom`, `filterTo`, `resultCount` |
 
 `reasonCode` is allowed for `Denied` or `Failure` in schemas that define it. It is required for
-`auth.mfa.enabled` on `Failure`, and for `auth.mfa.verified` on `Failure` or `Denied`; neither event
-requires it on `Success`, and the closed values for each outcome are shown below. In other schemas,
-`reasonCode` remains optional and uses the free Code format. For `auth.session.revoked`, it remains
-Failure-only and free Code. `auth.mfa.enrollment.started` has no `reasonCode`. An empty GUID is
+`auth.mfa.enrollment.started` and `auth.mfa.enabled` on `Failure`, and for `auth.mfa.verified` on
+`Failure` or `Denied`; none of them requires it on `Success`, and the closed values for each outcome
+are shown below. For `account.created`, the proposed IDN-01 producer contract requires one of
+`invalid_email`, `weak_password`, or `identifier_taken` on `Failure`; the producer omits it on
+`Success`. This account creation agreement still needs Team 12 confirmation. In other schemas,
+`reasonCode` remains optional and uses the free Code format. For
+`auth.session.revoked`, it remains Failure-only and free Code. A refused `auth.mfa.enrollment.started`
+(wrong password or locked account at the step-up check) never carries the password. An empty GUID is
 never a valid `CourseId`.
 
 The catalog is `AuditEventCatalog` in `Platform.Audit.Contracts`, so producers can see what each
@@ -231,7 +245,7 @@ type allows. The checks are done by the internal `AuditDraftValidator` in
 
 | Key | Format |
 |-|-|
-| `reasonCode` | Code: `^[a-z][a-z0-9_]{0,31}$`. Closed lists: `auth.mfa.enabled` Failure: `invalid_code`, `no_valid_enrollment`, `already_enabled`, `invalid_enrollment`, `session_inactive`; `auth.mfa.verified` Failure: `invalid_code`, `replayed_code`, `invalid_secret`, `session_inactive`; Denied: `attempt_limit`. Other events (including `auth.session.revoked`) retain free Code values. |
+| `reasonCode` | Code: `^[a-z][a-z0-9_]{0,31}$`. Closed lists: `auth.mfa.enrollment.started` Failure: `invalid_password`, `account_locked`; `auth.mfa.enabled` Failure: `invalid_code`, `no_valid_enrollment`, `already_enabled`, `invalid_enrollment`, `session_inactive`; `auth.mfa.verified` Failure: `invalid_code`, `replayed_code`, `invalid_secret`, `session_inactive`; Denied: `attempt_limit`. For the proposed `account.created` Failure contract: `invalid_email`, `weak_password`, `identifier_taken`. Other events (including `auth.session.revoked`) retain free Code values. |
 | `revocationCause` | Closed list: `user_request`, `mfa_attempts_exceeded` (Code format). |
 | `revokedHandle` | UUID |
 | `oldStatus`, `newStatus` | one of `active`, `blocked`, `archived` |
@@ -281,7 +295,7 @@ mistake. A rejected value is never copied into a log, exception message or HTTP 
 
 | Team / module | Events | Current state |
 |-|-|-|
-| Identity, Teams 1 and 2 (IDN-02, IDN-03, IDN-05, IDN-06) | `auth.*`, `account.status.changed`, `account.unlocked` | Uses this contract. `IdentityAuditProducer` maps login, logout and MFA outcomes (`ITrustedAuditWriter`; MFA enabled and MFA verified through `ITransactionalAuditWriter` in the identity transaction). Status change and unlock write through `ITransactionalAuditWriter`. The old `LoggerAuditWriter` is removed. |
+| Identity, Teams 1 and 2 (IDN-01, IDN-02, IDN-03, IDN-05, IDN-06) | `auth.*`, `account.created`, `account.status.changed`, `account.unlocked` | Uses this contract. `IdentityAuditProducer` maps login, logout and MFA outcomes (`ITrustedAuditWriter`; MFA enabled and MFA verified through `ITransactionalAuditWriter` in the identity transaction). Account creation, status change and unlock write through `ITransactionalAuditWriter`. The old `LoggerAuditWriter` is removed. |
 | Access, Team 3 (ACC-05, ACC-08) | `access.denied` | Calls `IAccessAuditWriter`; today `NullAccessAuditWriter`. Connected by the host adapter (S-13). |
 | Memberships and delegation (ACC-03, ACC-07) | `course.*` | Not on `main` yet. |
 | Revision publishing (AUD-02) | not in this version | Can add its event type through a catalog change. |
@@ -339,6 +353,9 @@ Agreements with the consumers and producers listed above are tracked in
 | 0.1 | 2026-11-26 | US-23: required outcome-specific MFA `reasonCode` values and closed MFA/revocation cause lists. Additive change; schema version stays 1 |
 | 0.1 | 2026-11-28 | #270 proposal for Team 12 review: `auth.mfa.throttled` and optional Success-only `account.unlocked.lockoutKind` (`password`, `mfa`, `both`). Existing producers remain valid; schema version stays 1. HTTP limiter and MFA unlock integration are separate follow-ups |
 | 0.1 | 2026-11-28 | `course.member.role.changed`: Memberships, Team 10 (ACC-02 enrollment) added as a producer (`oldRole=none`, `newRole=student`), in the same PostgreSQL transaction as the membership (S11-06). Confirmed by Team 12 on PR #172. Additive change: existing event types and producers are not affected, the schema version stays 1 |
+| 0.1 | 2026-11-29 | `auth.mfa.enrollment.started`: `Failure` with a required `reasonCode` (`invalid_password`, `account_locked`) for the IDN-06 step-up (#252). Additive change; schema version stays 1. Confirmed by Team 12 on PR #276 |
+| 0.1 | 2026-11-29 | Team 12 accepts the #278 contract (PR #301): `auth.mfa.throttled` and `account.unlocked.lockoutKind`. For `both`, `lockoutEnd` is the latest cleared end; no separate MFA expiry field. No schema change; agreement in [INTEGRATION.md](INTEGRATION.md) S11-07 and status row S11-12. `auth.login` actor wording aligned with `LoginService` |
+| 0.1 | 2026-12-01 | `account.created` event type added (IDN-01, administrator creates an account, ADM-01/AUD-01). The account and its record are one transaction; a refusal is a Failure with a closed `reasonCode` list and no resource. Additive change: existing event types and producers are not affected, the schema version stays 1. Needs Team 12 confirmation on the PR |
 
 ## REV-05 integration (2026-11-06)
 
@@ -364,3 +381,22 @@ Retries are idempotent. Comments, snapshots, expected answers and secrets are no
 accepted detail keys. Existing event schemas and historical schema-version-1 records
 remain valid. This is a concrete local integration change for review, not a claim of
 prior acceptance of the other proposals in this document.
+
+## Account login history reader (IDN-22, #326)
+
+`IAccountLoginEventReader` is the public read-only port introduced by Team 09 in #317.
+It reads `auth.login` events for one account, filtering by account, Account resource,
+inclusive time bounds and optional outcome in SQL before descending time/ID paging.
+`AccountLoginEvent` exposes only time, outcome and source address; its `ToString()`
+omits the address. It is not the course-bound AUD-06 reader.
+
+The caller must derive account ID from a validated server session and mask the address
+before returning an HTTP response. A request account ID or client identity header is
+not authority. The reader itself is not an authorization boundary. The new partial
+index changes neither these filters nor the returned fields.
+
+Team 12 accepted this placement and owns the index and required PostgreSQL fixtures:
+[agreement #326](https://github.com/owlCoder/security-lab/issues/326#issuecomment-7288564066).
+At the inspected main `d4ce18cb`, the reader has no upper `take` bound and database errors
+propagate. The requested bounded page size and explicit Unavailable result belong to
+Team 09's follow-up; this index change does not claim they are implemented.

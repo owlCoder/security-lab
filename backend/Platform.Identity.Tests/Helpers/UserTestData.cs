@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Platform.Identity.Entities;
 using Platform.Identity.Enums;
-using Platform.Identity.Interfaces;
+using Platform.Identity.Interfaces.Credentials;
 using Platform.Identity.Persistence;
 
 namespace Platform.Identity.Tests.Helpers;
@@ -28,6 +28,64 @@ public static class UserTestData
         await db.SaveChangesAsync(ct);
 
         return user;
+    }
+
+    public static async Task<int> CountByEmailAsync(
+        CustomWebApplicationFactory<Program> factory,
+        string email)
+    {
+        using var scope = factory.Services.CreateScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<PlatformIdentityDbContext>();
+
+        var normalized = Platform.Identity.Services.Credentials
+            .CredentialVerifier.NormalizeEmail(email);
+
+        return await db.Accounts.CountAsync(
+            a => a.Email == normalized);
+    }
+
+    /// <summary>
+    /// An administrator with a fixed id. The id has to be one of <c>Stub:AdminIds</c> of the host's configuration,
+    /// so the administration endpoints accept the session created for it.
+    /// </summary>
+    public static async Task<UserAccount> AddAdministratorAsync(
+        CustomWebApplicationFactory<Program> factory,
+        Guid id,
+        string email,
+        CancellationToken ct = default)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PlatformIdentityDbContext>();
+
+        var admin = new UserAccount(id, email, AccountStatus.Active, AccountRole.Administrator);
+
+        db.Accounts.Add(admin);
+        await db.SaveChangesAsync(ct);
+
+        return admin;
+    }
+
+    /// <summary>
+    /// Sets the status of an existing account directly in the store, without the administration flow and its
+    /// audit, the way a status change that committed elsewhere would leave it.
+    /// </summary>
+    public static async Task SetStatusAsync(
+        CustomWebApplicationFactory<Program> factory,
+        Guid id,
+        AccountStatus status,
+        CancellationToken ct = default)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PlatformIdentityDbContext>();
+
+        var updated = await db.Accounts
+            .Where(user => user.Id == id)
+            .ExecuteUpdateAsync(set => set.SetProperty(user => user.Status, status), ct);
+
+        if (updated != 1)
+            throw new InvalidOperationException($"Account {id} does not exist.");
     }
 
     /// <summary>

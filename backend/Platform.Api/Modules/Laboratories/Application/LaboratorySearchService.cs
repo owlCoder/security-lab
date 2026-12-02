@@ -191,10 +191,30 @@ public sealed class LaboratorySearchService(
 
         CourseRole role = await courseMembership.GetRoleAsync(laboratory.CourseId, callerId, cancellationToken);
         LabPublicContent? publishedContent = role == CourseRole.Student
-            ? await LaboratoryPublication.GetPublishedContentAsync(publicContent, laboratory, cancellationToken)
+            ? await GetPublishedContentAsync(laboratory, cancellationToken)
             : null;
         LabOpenDecision decision = LabOpenPolicy.DecideOpen(laboratory.CourseId, role,
             isCreator: laboratory.CreatedBy == callerId, isPublished: publishedContent is not null);
         return (decision.Allowed, publishedContent);
+    }
+
+    private async ValueTask<LabPublicContent?> GetPublishedContentAsync(
+        Laboratory laboratory, CancellationToken cancellationToken)
+    {
+        if (laboratory.Status == LabStatus.Archived)
+        {
+            return null;
+        }
+
+        LabPublicContent? content = await publicContent.GetAsync(laboratory.Id, cancellationToken);
+        if (content is null
+            || content.LabId != laboratory.Id
+            || content.CourseId != laboratory.CourseId
+            || content.State != LabVisibilityState.Published)
+        {
+            return null;
+        }
+
+        return content;
     }
 }

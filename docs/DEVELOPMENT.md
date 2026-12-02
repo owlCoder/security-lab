@@ -16,13 +16,13 @@ Build the initial API with `dotnet build backend/Platform.Api/Platform.Api.cspro
 2. Start PostgreSQL: `docker compose up -d db`
 3. Start the API: `dotnet run --project backend/Platform.Api --urls http://localhost:5080`
 
-In the Development environment the API applies pending identity migrations (`PlatformIdentityDbContext`, login and sessions) when it starts, then seeds the development accounts. The account registration context from IDN-01 (`AccountDbContext`) is not migrated on startup. If the database is not reachable, the API still starts and logs a warning; start the database and restart the API. Migrations are never applied on startup outside Development.
+In the Development environment the API applies pending identity migrations (`PlatformIdentityDbContext`, login and sessions) when it starts, then seeds the development accounts. The ASP.NET Identity context (`AccountDbContext`, used by the IDN-04 password change) is migrated right after it. If the database is not reachable, the API still starts and logs a warning; start the database and restart the API. Migrations are never applied on startup outside Development.
 
 To apply migrations without starting the API, run `dotnet tool restore` once, then:
 
 `dotnet ef database update --project backend/Platform.Identity --startup-project backend/Platform.Identity --context PlatformIdentityDbContext`
 
-`Platform.Identity` has two contexts, so every `dotnet ef` command needs `--context`. `AccountDbContext` (IDN-01) has no design-time factory and uses `--startup-project backend/Platform.Api`; its migrations are in `Migrations/AccountDb`.
+`Platform.Identity` has two contexts, so every `dotnet ef` command needs `--context`. `AccountDbContext` (IDN-04 password change) has no design-time factory and uses `--startup-project backend/Platform.Api`; its migrations are in `Migrations/AccountDb`.
 
 Docker Compose, the API in the Development environment, and `dotnet ef` all read the same `.env` from the repository root. `ConnectionStrings__Identity` is built from the `POSTGRES_*` values, so a password changes in one place. Keep `;` out of `POSTGRES_PASSWORD`, because it ends a value in the connection string. If you change the password after the database was created, the old one stays in the Docker volume until you recreate it with `docker compose down -v`, which deletes the local data.
 
@@ -127,11 +127,11 @@ For tests, `TestUsers.Create(accounts, role, status, password)` creates a user i
 
 ## MFA for `admin@example.com` and `teacher@example.com` (US-19)
 
-`appsettings.Development.json` lists `Administrator` and `Teacher` in `Identity:Mfa:RequiredForRoles`, so these two accounts get a `MfaPending` session after login. Protected endpoints refuse it with `401`, and the login page ends with "Login succeeded, but the session could not be verified". The screens for enrolling and entering the code (US-20, US-21) are not there yet.
+`appsettings.Development.json` lists `Administrator` and `Teacher` in `Identity:Mfa:RequiredForRoles`. These accounts get a `MfaPending` session after login. For an account that already has MFA enrolled, the login page asks for its six-digit authenticator code and completes sign-in only after verification. A required-role account without MFA receives an enrollment-required response and the login page explains that enrollment is required; the enrollment UI is not part of US-21.
 
-To enable MFA through the API, call `mfa/enroll/required`, then `mfa/enroll/required/confirm`, then `mfa/verify` (see `ADR-US-19-mfa-role-policy.md`). `student@example.com` is not affected.
+The required-enrollment API flow is `POST /api/auth/mfa/enroll/required`, `POST /api/auth/mfa/enroll/required/confirm`, then `POST /api/auth/mfa/verify` (see `ADR-US-19-mfa-role-policy.md`). It requires the `MfaPending` session cookie returned by login. `student@example.com` is not affected unless MFA is enabled for that account.
 
-To work through the UI until US-21 arrives, empty `RequiredForRoles` (`[]`) in your local `appsettings.Development.json` and do not enable MFA for these accounts; an environment variable cannot empty the list, because an empty value stops the start.
+To exercise unrelated frontend screens without the required-role MFA policy, you can locally set `Identity:Mfa:RequiredForRoles` to an empty array (`[]`) in `appsettings.Development.json` and restart the API. Do not make this change in shared or deployed configuration. An environment variable cannot empty the list; an empty value prevents the API from starting.
 
 ## MFA key ring (IDN-06, US-22)
 
@@ -153,3 +153,17 @@ The user that runs the API needs read and write rights on `KeysPath`, for exampl
 - Tests need nothing: `backend/Directory.Build.props` compiles `backend/TestShared/MfaTestKeyRing.cs` into every project whose name ends in `Tests`, and its module initializer sets `Identity__DataProtection__*` once per test process (a temp key folder and a self-signed PFX). Variables you already set are kept.
 - Upgrading a `KeysPath` that was used without a certificate: empty it first. A key written without the certificate stops the start, and secrets stored with it have to be enrolled again.
 - The `openssl` commands above write `keyring.key` and `keyring.pfx` to the current folder; run them outside the repository. `.gitignore` ignores `*.pfx`, `*.p12` and `*.key` as a second line of defence.
+
+## Session timeouts (US-14)
+
+Every session has an absolute lifetime and an inactivity timeout, both checked on the server clock. A session that is past either one gets `401 session_invalid` on its next request; a session past its inactivity timeout that has not yet reached its absolute lifetime is also revoked. An `MfaPending` session (password accepted, TOTP code not yet given) has its own, shorter inactivity timeout.
+
+| Setting | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `Session:AbsoluteLifetimeMinutes` | `Session__AbsoluteLifetimeMinutes` | `480` (8 hours) | Lifetime of an `Active` session from login; activity does not extend it. |
+| `Session:ActivityTimeoutMinutes` | `Session__ActivityTimeoutMinutes` | `45` | An `Active` session without a request for this long ends. |
+| `Session:MfaPendingTimeoutMinutes` | `Session__MfaPendingTimeoutMinutes` | `5` | Lifetime and inactivity timeout of an `MfaPending` session. |
+
+- `appsettings.Development.json` sets the same values as the defaults. Outside Development there is no `Session` section, so the defaults in `Platform.Identity/Options/Sessions/SessionOptions.cs` apply unless the environment variables above are set.
+- The API does not start with an invalid combination: every value must be positive, `MfaPendingTimeoutMinutes` must be less than `ActivityTimeoutMinutes`, and `ActivityTimeoutMinutes` must not exceed `AbsoluteLifetimeMinutes` (`SessionOptionsValidator`).
+- A changed inactivity timeout applies to existing sessions on their next request, because it is checked at request time. A changed absolute lifetime applies only to new sessions, because `expires_at` is stored at login.

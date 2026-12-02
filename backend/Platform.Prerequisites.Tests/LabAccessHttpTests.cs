@@ -5,12 +5,9 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Platform.Api.Interfaces.Identity;
-using Platform.Api.Models.Identity;
-using Platform.Api.Services.Identity;
 using Platform.Identity.Enums;
-using Platform.Identity.Interfaces;
-using Platform.Identity.Models;
+using Platform.Identity.Interfaces.Accounts;
+using Platform.Identity.Models.Accounts;
 using Platform.LabVisibility.Contracts;
 using Platform.LabVisibility.Domain;
 using Platform.LabVisibility.Infrastructure.Membership;
@@ -20,6 +17,9 @@ using Platform.Prerequisites.Domain;
 using Platform.Prerequisites.Infrastructure;
 using System.Net;
 using System.Net.Http.Json;
+using Platform.Identity.Interfaces.Sessions;
+using Platform.Identity.Models.Sessions;
+using Platform.Identity.Services.Sessions;
 
 namespace Platform.Prerequisites.Tests;
 
@@ -76,10 +76,16 @@ public class LabAccessHttpTests
         var prerequisiteRepository =
             factory.Services.GetRequiredService<IPrerequisiteRepository>();
 
-        var addResult = await prerequisiteRepository.AddAsync(
-            new LabPrerequisite(laboratoryId, missingPrerequisiteId));
+        var creationResult = LabPrerequisite.Create(
+            laboratoryId, missingPrerequisiteId);
 
-        Assert.That(addResult, Is.EqualTo(AddPrerequisiteResult.Added));
+        Assert.That(creationResult.IsSuccess, Is.True);
+
+        var addResult = await prerequisiteRepository.AddAsync(
+            creationResult.Value!);
+
+        Assert.That(addResult.IsSuccess, Is.True);
+        Assert.That(addResult.Value, Is.EqualTo(AddPrerequisiteResult.Added));
 
         using var client = factory.CreateClient();
 
@@ -248,20 +254,21 @@ public class LabAccessHttpTests
         }
 
         public Task<int> RevokeAllForUser(
-            Guid userId,
-            string reason,
-            CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+    Guid userId,
+    string reason,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
 
         public Task<bool> RevokeSession(
             Guid ownerUserId,
             Guid sessionHandle,
             CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            Task.FromResult(false);
 
         public Task<IReadOnlyList<SessionInfo>> ListForUser(
             Guid userId,
             CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            Task.FromResult<IReadOnlyList<SessionInfo>>(
+                Array.Empty<SessionInfo>());
     }
 }

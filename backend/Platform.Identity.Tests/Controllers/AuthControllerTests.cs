@@ -2,14 +2,18 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Platform.Api.Controllers.Identity;
 using Platform.Api.Contracts.Identity;
-using Platform.Api.Enums.Identity;
-using Platform.Api.Interfaces.Identity;
-using Platform.Api.Models.Identity;
+using Platform.Identity.Enums.Login;
+using Platform.Identity.Interfaces.Login;
+using Platform.Identity.Models.Login;
 using Platform.Api.Services.Identity;
 using Platform.Identity.Enums;
+using Platform.Identity.Enums.Mfa;
+using Platform.Identity.Interfaces.Mfa;
 using Moq;
 using Platform.Identity.Interfaces;
-using IIdentityContext = Platform.Api.Interfaces.Identity.IIdentityContext;
+using Platform.Identity.Models.Sessions;
+using Platform.Identity.Services.Sessions;
+using IIdentityContext = Platform.Identity.Interfaces.Sessions.IIdentityContext;
 
 namespace Platform.Identity.Tests.Controllers;
 
@@ -303,6 +307,35 @@ public class AuthControllerTests
 
         // Assert
         Assert.That(http.Response.Headers.ContainsKey("Set-Cookie"), Is.False);
+    }
+
+    [TestCase(MfaOutcome.Success, 200)]
+    [TestCase(MfaOutcome.InvalidRequest, 400)]
+    [TestCase(MfaOutcome.AlreadyEnabled, 409)]
+    [TestCase(MfaOutcome.EnrollmentPending, 409)]
+    [TestCase(MfaOutcome.Unavailable, 503)]
+    [TestCase(MfaOutcome.Unauthorized, 401)]
+    public async Task MfaEnroll_PassesThePassword_AndMapsServiceOutcome(MfaOutcome outcome, int expectedStatusCode)
+    {
+        // Arrange
+        const string token = "active-session-token";
+        const string password = "Current-Password-1!";
+        var http = HttpContextWithCookie(token);
+        _controller.ControllerContext.HttpContext = http;
+        var uri = outcome == MfaOutcome.Success ? "otpauth://totp/test" : null;
+        _mfa.Setup(service => service.EnrollAsync(
+                token, password, http.TraceIdentifier, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((outcome, uri));
+
+        // Act
+        var response = await _controller.MfaEnroll(new MfaEnrollRequest(password), CancellationToken.None);
+
+        // Assert
+        var objectResult = response as ObjectResult;
+        Assert.That(objectResult?.StatusCode ?? (response as StatusCodeResult)?.StatusCode, Is.EqualTo(expectedStatusCode));
+        Assert.That(http.Response.Headers.CacheControl.ToString(), Is.EqualTo("no-store"));
+        // IDN-06 (#252): the password is never echoed back, whatever the outcome.
+        Assert.That(System.Text.Json.JsonSerializer.Serialize(objectResult?.Value), Does.Not.Contain(password));
     }
 
     private static DefaultHttpContext HttpContextWithCookie(string? token)

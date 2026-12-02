@@ -7,19 +7,19 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Platform.LaboratoryPersistence.Composition;
 using Npgsql;
 using Platform.Access.Infrastructure.Membership;
 using Platform.Access.Infrastructure.Resources;
-using Platform.Api.Interfaces.Identity;
-using Platform.Api.Models.Identity;
 using Platform.Api.Modules.Laboratories.Api;
 using Platform.Api.Modules.Laboratories.Application;
 using Platform.Api.Modules.Laboratories.Domain;
 using Platform.Api.Modules.Laboratories.Infrastructure;
 using Platform.Api.Services.Identity;
 using Platform.Identity.Enums;
-using Platform.Identity.Interfaces;
-using Platform.Identity.Models;
+using Platform.Identity.Interfaces.Accounts;
+using Platform.Identity.Models.Accounts;
 using Platform.Identity.Testing;
 using Platform.LabMetadata;
 using Platform.LaboratoryPersistence.Application;
@@ -28,6 +28,9 @@ using Platform.LabVisibility.Contracts;
 using Platform.LabVisibility.Domain;
 using Platform.LabVisibility.Infrastructure.Membership;
 using Platform.LabVisibility.Infrastructure.Persistence;
+using Platform.Identity.Interfaces.Sessions;
+using Platform.Identity.Models.Sessions;
+using Platform.Identity.Services.Sessions;
 
 namespace Laboratories.Tests;
 
@@ -42,7 +45,12 @@ public sealed class LaboratoryMetadataCatalogTests
     public async Task WithoutCatalogStore_HostStartsAndCatalogIsNotMapped()
     {
         using var factory = MetadataTestHost.Create(services =>
-            services.RemoveAll<ILaboratoryMetadataStore>());
+        {
+            services.RemoveAll<ILaboratoryMetadataStore>();
+            // Keep this missing-catalog-store case independent of a local PostgreSQL adapter.
+            services.RemoveAll<ILaboratoryMetadataRepository>();
+            services.AddSingleton<ILaboratoryMetadataRepository, InMemoryLaboratoryMetadataRepository>();
+        });
         using var client = factory.CreateClient();
         using var response = await client.GetAsync($"/api/catalog/{Guid.NewGuid()}");
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
@@ -75,7 +83,27 @@ public sealed class LaboratoryMetadataCatalogTests
             Platform.LabVisibility.Contracts.CourseRole.Teacher);
         using var factory = MetadataTestHost.Create(services =>
         {
-            // Keep real catalog/metadata services, registrations and shared storage.
+            // Bind only this test's storage: Development .env must not redirect test DDL.
+            // Real production registration is covered separately below.
+            services.RemoveAll<ILaboratoryRepository>();
+            services.RemoveAll<ILaboratoryMetadataRepository>();
+            services.RemoveAll<ILaboratoryMetadataStore>();
+            if (connection is null)
+            {
+                services.AddSingleton<ILaboratoryRepository, InMemoryLaboratoryRepository>();
+                services.AddSingleton<ILaboratoryMetadataRepository, InMemoryLaboratoryMetadataRepository>();
+                services.AddScoped<ILaboratoryMetadataStore, MetadataCatalogStore>();
+            }
+            else
+            {
+                services.RemoveAll<LaboratoryDbContext>();
+                services.RemoveAll<DbContextOptions<LaboratoryDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<LaboratoryDbContext>>();
+                services.AddLaboratoryPersistence(new ConfigurationBuilder().AddInMemoryCollection(
+                    new Dictionary<string, string?> { ["ConnectionStrings:Authoring"] = connection }).Build());
+                services.AddScoped<ILaboratoryRepository, PostgresLaboratoryRepository>();
+                services.AddScoped<ILaboratoryMetadataRepository, PersistentMetadataRepository>();
+            }
             services.RemoveAll<ISessionManager>();
             services.AddSingleton<ISessionManager, TeacherSession>();
             services.RemoveAll<IAccountStatusReader>();
@@ -147,17 +175,26 @@ public sealed class LaboratoryMetadataCatalogTests
 
         async Task AssertCatalog(string goal, string difficulty, string type, string tag)
         {
-            using var response = await client.GetAsync($"/api/catalog/{MetadataTestData.LaboratoryId}");
-            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
-            var result = await response.Content.ReadFromJsonAsync<CatalogLaboratoryResponse>();
-            Assert.Multiple(() =>
+            foreach (var list in new[] { false, true })
             {
-                Assert.That(result!.Id, Is.EqualTo(MetadataTestData.LaboratoryId));
-                Assert.That(result.Objective, Is.EqualTo(goal));
-                Assert.That(result.Difficulty, Is.EqualTo(difficulty));
-                Assert.That(result.Type, Is.EqualTo(type));
-                Assert.That(result.Tags, Is.EqualTo(new[] { tag }));
-            });
+                var route = list ? "/api/catalog/" : $"/api/catalog/{MetadataTestData.LaboratoryId}";
+                using var response = await client.GetAsync(route);
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), route);
+                var result = list
+                    ? (await response.Content.ReadFromJsonAsync<CatalogLaboratoryResponse[]>())!
+                        .Single(item => item.Id == MetadataTestData.LaboratoryId)
+                    : await response.Content.ReadFromJsonAsync<CatalogLaboratoryResponse>();
+                Assert.That(result, Is.Not.Null, route);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(result!.Id, Is.EqualTo(MetadataTestData.LaboratoryId));
+                    Assert.That(result.Title, Is.EqualTo("Catalog integration"));
+                    Assert.That(result.Objective, Is.EqualTo(goal));
+                    Assert.That(result.Difficulty, Is.EqualTo(difficulty));
+                    Assert.That(result.Type, Is.EqualTo(type));
+                    Assert.That(result.Tags, Is.EqualTo(new[] { tag }));
+                });
+            }
         }
     }
 
