@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Platform.Identity.Enums;
-using Platform.Identity.Exceptions.Sessions;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Models.Sessions;
 using SessionOptions = Platform.Identity.Options.Sessions.SessionOptions;
@@ -35,7 +34,12 @@ public sealed class StoreSessionCreator(
                 : options.MfaPendingTimeout;
             // Re-checks the status under a row lock: login read it earlier and it may have changed since (IDN-03).
             var created = await store.CreateForActiveAccountAsync(userId, level, lifetime, ct);
-            if (created is null) throw new AccountNotActiveException(userId);
+            if (created is null)
+            {
+                // The account was blocked or archived after login checked its status (IDN-03): no session is stored.
+                logger.LogWarning("No session was created: account {UserId} is no longer active.", userId);
+                return null;
+            }
 
             var (token, session) = created.Value;
             return new IssuedSession(token, session.SessionHandle, session.ExpiresAt);

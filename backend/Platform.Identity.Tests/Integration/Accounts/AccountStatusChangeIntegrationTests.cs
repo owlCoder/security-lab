@@ -281,8 +281,9 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
         await Task.Delay(500);
         var waitedForTheLock = !login.IsCompleted;
         await unitOfWork.CommitAsync();
+        IssuedSession? issued = null;
         Exception? outcome = null;
-        try { await login; }
+        try { issued = await login; }
         catch (Exception exception) { outcome = exception; }
         var sessionsAfterBlock = await SessionTestData.GetForUserAsync(Factory, student.Id);
         await UserTestData.SetStatusAsync(Factory, student.Id, AccountStatus.Active);
@@ -290,7 +291,8 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
 
         // Assert
         Assert.That(waitedForTheLock, Is.True, "the login must wait for the status change that holds the lock");
-        Assert.That(outcome, Is.InstanceOf<AccountNotActiveException>());
+        Assert.That(outcome, Is.Null, "a login that lost the race must not fail with an exception");
+        Assert.That(issued, Is.Null);
         Assert.That(sessionsAfterBlock, Is.Empty);
         Assert.That(sessionsAfterReactivation, Is.Empty, "nothing is left that reactivation could revive");
     }

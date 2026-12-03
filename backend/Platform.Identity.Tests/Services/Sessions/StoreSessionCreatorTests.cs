@@ -7,7 +7,6 @@ using Platform.Identity.Options.Sessions;
 using Platform.Api.Services.Identity;
 using Platform.Identity.Entities;
 using Platform.Identity.Enums;
-using Platform.Identity.Exceptions.Sessions;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Services.Sessions;
 
@@ -101,7 +100,9 @@ public class StoreSessionCreatorTests
     {
         _store.AccountIsActive = false;
 
-        await Assert.ThrowsAsync<AccountNotActiveException>(() => _creator.CreateAsync(Guid.NewGuid(), AuthLevel.Active));
+        var issued = await _creator.CreateAsync(Guid.NewGuid(), AuthLevel.Active);
+
+        Assert.That(issued, Is.Null);
         Assert.That(_store.Created, Is.Null);
     }
 
