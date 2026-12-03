@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Team21.Acc.Core.Common;
@@ -36,7 +37,7 @@ public class CoursePersistenceTests
         await using (var db = NewContext())
         {
             var course = await db.Courses.SingleAsync();
-            course.Archive(actor);
+            Assert.That(course.Archive(actor).IsSuccess, Is.True);
             await db.SaveChangesAsync();
         }
 
@@ -57,7 +58,7 @@ public class CoursePersistenceTests
             Assert.That(stored.ArchivedAt!.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
             Assert.That(stored.UpdatedAt, Is.Not.Null);
         });
-        stored.Archive(Guid.NewGuid());
+        Assert.That(stored.Archive(Guid.NewGuid()).IsSuccess, Is.True);
         Assert.That(await check.SaveChangesAsync(), Is.Zero);
         Assert.That(await check.Courses.IgnoreQueryFilters().CountAsync(), Is.EqualTo(1));
     }
@@ -71,11 +72,13 @@ public class CoursePersistenceTests
         var a = await first.Courses.SingleAsync();
         var b = await second.Courses.SingleAsync();
         var firstActor = Guid.NewGuid();
-        a.Archive(firstActor);
+        Assert.That(a.Archive(firstActor).IsSuccess, Is.True);
         await first.SaveChangesAsync();
-        b.Archive(Guid.NewGuid());
+        Assert.That(b.Archive(Guid.NewGuid()).IsSuccess, Is.True);
 
-        Assert.ThrowsAsync<DbUpdateConcurrencyException>(async () => await second.SaveChangesAsync());
+        var result = await CourseDatabaseResult.ExecuteAsync(() => second.SaveChangesAsync());
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(CourseDatabaseResult.ConcurrentChange));
         await using var check = NewContext();
         Assert.That((await check.Courses.SingleAsync()).ArchivedBy, Is.EqualTo(firstActor));
     }
@@ -98,9 +101,12 @@ public class CoursePersistenceTests
         await InsertCourse();
         await using var db = NewContext();
         var parameter = new SqliteParameter("value", SqliteType.Text) { Value = (object?)value ?? DBNull.Value };
-        var error = Assert.ThrowsAsync<SqliteException>(async () =>
-            await db.Database.ExecuteSqlRawAsync(UpdateColumnSql(column), parameter));
-        Assert.That(error!.SqliteErrorCode, Is.EqualTo(19)); // SQLITE_CONSTRAINT
+        var sql = UpdateColumnSql(column);
+        Assert.That(sql.IsSuccess, Is.True);
+        var result = await CourseDatabaseResult.ExecuteAsync(() =>
+            db.Database.ExecuteSqlRawAsync(sql.Value!, parameter));
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(CourseDatabaseResult.InvalidData));
     }
 
     [TestCase("Code", Course.MaxCodeLength)]
@@ -110,9 +116,12 @@ public class CoursePersistenceTests
     {
         await InsertCourse();
         await using var db = NewContext();
-        var error = Assert.ThrowsAsync<SqliteException>(async () => await db.Database.ExecuteSqlRawAsync(
-            UpdateColumnSql(column), new string('X', limit + 1)));
-        Assert.That(error!.SqliteErrorCode, Is.EqualTo(19));
+        var sql = UpdateColumnSql(column);
+        Assert.That(sql.IsSuccess, Is.True);
+        var result = await CourseDatabaseResult.ExecuteAsync(() => db.Database.ExecuteSqlRawAsync(
+            sql.Value!, new string('X', limit + 1)));
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(CourseDatabaseResult.InvalidData));
     }
 
     [Test]
@@ -121,13 +130,20 @@ public class CoursePersistenceTests
         var course = await InsertCourse();
         await using var db = NewContext();
         db.Attach(course);
-        course.Archive(Guid.NewGuid());
+        Assert.That(course.Archive(Guid.NewGuid()).IsSuccess, Is.True);
         await db.SaveChangesAsync();
 
-        Assert.ThrowsAsync<SqliteException>(async () => await db.Database.ExecuteSqlRawAsync(
+        var missingTime = await CourseDatabaseResult.ExecuteAsync(() => db.Database.ExecuteSqlRawAsync(
             "UPDATE \"Courses\" SET \"ArchivedAt\" = NULL"));
-        Assert.ThrowsAsync<SqliteException>(async () => await db.Database.ExecuteSqlRawAsync(
+        var missingActor = await CourseDatabaseResult.ExecuteAsync(() => db.Database.ExecuteSqlRawAsync(
             "UPDATE \"Courses\" SET \"ArchivedBy\" = '00000000-0000-0000-0000-000000000000'"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(missingTime.IsFailure, Is.True);
+            Assert.That(missingTime.Error, Is.EqualTo(CourseDatabaseResult.InvalidData));
+            Assert.That(missingActor.IsFailure, Is.True);
+            Assert.That(missingActor.Error, Is.EqualTo(CourseDatabaseResult.InvalidData));
+        });
     }
 
     [Test]
@@ -138,7 +154,9 @@ public class CoursePersistenceTests
         db.Courses.Add(TestCourses.New("OIB-OTHER", original.Name, null, Guid.NewGuid()));
         await db.SaveChangesAsync();
         db.Courses.Add(TestCourses.New("OTHER", "Other", null, Guid.NewGuid(), original.Id));
-        Assert.ThrowsAsync<DbUpdateException>(async () => await db.SaveChangesAsync());
+        var result = await CourseDatabaseResult.ExecuteAsync(() => db.SaveChangesAsync());
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(CourseDatabaseResult.DuplicateData));
     }
 
     [Test]
@@ -147,11 +165,13 @@ public class CoursePersistenceTests
         var original = await InsertCourse();
         await using var db = NewContext();
         db.Attach(original);
-        original.Archive(Guid.NewGuid());
+        Assert.That(original.Archive(Guid.NewGuid()).IsSuccess, Is.True);
         await db.SaveChangesAsync();
         db.ClearChangeTracker();
         db.Courses.Add(TestCourses.New(original.Code.ToLowerInvariant(), "Other", null, Guid.NewGuid()));
-        Assert.ThrowsAsync<DbUpdateException>(async () => await db.SaveChangesAsync());
+        var result = await CourseDatabaseResult.ExecuteAsync(() => db.SaveChangesAsync());
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(CourseDatabaseResult.DuplicateData));
     }
 
     [Test]
@@ -160,7 +180,7 @@ public class CoursePersistenceTests
         await using var db = NewContext();
         Assert.That((await CourseDevelopmentSeed.SeedAsync(db, "Testing")).IsSuccess, Is.True);
         var sample = await db.Courses.FirstAsync(course => course.Status == CourseStatus.Active);
-        sample.Archive(Guid.NewGuid());
+        Assert.That(sample.Archive(Guid.NewGuid()).IsSuccess, Is.True);
         sample.IsDeleted = true;
         await db.SaveChangesAsync();
         var archivedBy = sample.ArchivedBy;
@@ -187,6 +207,78 @@ public class CoursePersistenceTests
     }
 
     [Test]
+    public async Task SampleDataReturnsFailureWhenDatabaseCannotBeRead()
+    {
+        await using var db = NewContext();
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE \"Courses\"");
+
+        var result = await CourseDevelopmentSeed.SeedAsync(db, "Testing");
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(Error.Internal("Course sample data could not be initialized.")));
+    }
+
+    [Test]
+    public async Task SampleDataReturnsFailureWhenDatabaseRejectsWrites()
+    {
+        await using var db = NewContext();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER RejectSampleInsert BEFORE INSERT ON "Courses"
+            BEGIN
+                SELECT RAISE(ABORT, 'sample writes unavailable');
+            END;
+            """);
+
+        var result = await CourseDevelopmentSeed.SeedAsync(db, "Testing");
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(Error.Internal("Course sample data could not be initialized.")));
+        Assert.That(await db.Courses.CountAsync(), Is.Zero);
+        Assert.That(db.ChangeTracker.Entries<Course>().Any(entry => entry.State == EntityState.Added), Is.False);
+
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER RejectSampleInsert");
+        var retried = await CourseDevelopmentSeed.SeedAsync(db, "Testing");
+        Assert.That(retried.IsSuccess, Is.True);
+        Assert.That(await db.Courses.CountAsync(), Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task SampleDataReturnsFailureWhenCanceled()
+    {
+        await using var db = NewContext();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        var result = await CourseDevelopmentSeed.SeedAsync(db, "Testing", cancellation.Token);
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(Error.Internal("Course sample initialization was canceled.")));
+        Assert.That(await db.Courses.CountAsync(), Is.Zero);
+    }
+
+    [Test]
+    public async Task SampleDataReturnsFailureWhenContextBecomesUnavailableDuringCleanup()
+    {
+        var options = new DbContextOptionsBuilder<CoursesDbContext>(_options)
+            .AddInterceptors(new DisposeContextOnSaveFailure()).Options;
+        await using var db = new CoursesDbContext(options);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER RejectSampleInsert BEFORE INSERT ON "Courses"
+            BEGIN
+                SELECT RAISE(ABORT, 'sample writes unavailable');
+            END;
+            """);
+
+        var result = await CourseDevelopmentSeed.SeedAsync(db, "Testing");
+
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(Error.Internal(
+            "Course sample cleanup failed. Use a new database context before retrying.")));
+        await using var check = NewContext();
+        Assert.That(await check.Courses.CountAsync(), Is.Zero);
+    }
+
+    [Test]
     public async Task ArchivePreservesRelatedHistoryAndRestrictForeignKeyProtectsIt()
     {
         // A test-only record stands in for a future history entity, not an implementation of ACC-02/ATT.
@@ -207,7 +299,7 @@ public class CoursePersistenceTests
         await using (var db = new CoursesDbContext(options))
         {
             var loaded = await db.Courses.SingleAsync();
-            loaded.Archive(Guid.NewGuid());
+            Assert.That(loaded.Archive(Guid.NewGuid()).IsSuccess, Is.True);
             await db.SaveChangesAsync();
         }
 
@@ -216,8 +308,10 @@ public class CoursePersistenceTests
         Assert.That((history.Id, history.CourseId, history.Payload),
             Is.EqualTo((historyId, course.Id, "Score=8;Revision=1")));
         Assert.That((await check.Courses.SingleAsync()).CanEnroll, Is.False);
-        Assert.ThrowsAsync<SqliteException>(async () =>
-            await check.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM \"Courses\" WHERE \"Id\" = {course.Id}"));
+        var deleted = await CourseDatabaseResult.ExecuteAsync(() =>
+            check.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM \"Courses\" WHERE \"Id\" = {course.Id}"));
+        Assert.That(deleted.IsFailure, Is.True);
+        Assert.That(deleted.Error, Is.EqualTo(CourseDatabaseResult.RelatedData));
         Assert.That(await check.History.CountAsync(), Is.EqualTo(1));
     }
 
@@ -247,7 +341,7 @@ public class CoursePersistenceTests
         return course;
     }
 
-    private static string UpdateColumnSql(string column) => column switch
+    private static Result<string> UpdateColumnSql(string column) => column switch
     {
         "Code" => "UPDATE \"Courses\" SET \"Code\" = {0}",
         "Name" => "UPDATE \"Courses\" SET \"Name\" = {0}",
@@ -255,7 +349,7 @@ public class CoursePersistenceTests
         "Status" => "UPDATE \"Courses\" SET \"Status\" = {0}",
         "CreatedBy" => "UPDATE \"Courses\" SET \"CreatedBy\" = {0}",
         "ArchivedBy" => "UPDATE \"Courses\" SET \"ArchivedBy\" = {0}",
-        _ => throw new ArgumentOutOfRangeException(nameof(column))
+        _ => Error.Validation("Unsupported course column.")
     };
 
     private sealed class HistoryRecord
@@ -263,6 +357,16 @@ public class CoursePersistenceTests
         public Guid Id { get; set; }
         public Guid CourseId { get; set; }
         public string Payload { get; set; } = string.Empty;
+    }
+
+    private sealed class DisposeContextOnSaveFailure : SaveChangesInterceptor
+    {
+        public override Task SaveChangesFailedAsync(
+            DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            eventData.Context?.Dispose();
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class HistoryContext(DbContextOptions<HistoryContext> options) : TeamDbContextBase(options)

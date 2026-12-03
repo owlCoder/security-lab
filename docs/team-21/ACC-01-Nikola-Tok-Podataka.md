@@ -36,11 +36,13 @@ flowchart TB
 
 ## Objašnjenje toka
 
-Pri kreiranju konstruktor proverava šifru, naziv, dužine teksta i autora, a kurs
-dobija status `Active`. Pozivalac dodaje objekat u `Courses` i poziva `SaveChangesAsync`.
+Pri kreiranju `Course.Create` proverava šifru, naziv, dužine teksta i autora
+i vraća `Result<Course>`. Nakon uspeha kurs dobija status `Active`.
+Pozivalac proverava rezultat, dodaje objekat u `Courses` i čuva ga kroz
+infrastrukturnu granicu koja odgovara neuspešnim `Result` za obrađene greške baze.
 
-Pri arhiviranju pozivalac učitava postojeći kurs, poziva `Archive(actorId)` i zatim
-`SaveChangesAsync`. Arhiviranje postavlja arhivska polja i `UpdatedBy`, dok kontekst
+Pri arhiviranju pozivalac učitava postojeći kurs i proverava `Result` koji vraća
+`Archive(actorId)` pre čuvanja. Arhiviranje postavlja arhivska polja i `UpdatedBy`, dok kontekst
 popunjava `UpdatedAt`. Kurs i njegovi podaci o kreiranju ostaju sačuvani.
 Ponovljeni poziv `Archive` čuva prvog autora i trenutak arhiviranja.
 

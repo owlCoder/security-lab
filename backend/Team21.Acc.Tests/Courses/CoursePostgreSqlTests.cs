@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using Team21.Acc.Core.Courses;
 using Team21.Acc.Infrastructure.Common;
 using Team21.Acc.Infrastructure.Courses.Data;
@@ -30,7 +29,7 @@ public class CoursePostgreSqlTests
         await db.SaveChangesAsync();
         var createdAt = course.CreatedAt;
         var actor = Guid.NewGuid();
-        course.Archive(actor);
+        Assert.That(course.Archive(actor).IsSuccess, Is.True);
         await db.SaveChangesAsync();
         db.ClearChangeTracker();
 
@@ -44,10 +43,11 @@ public class CoursePostgreSqlTests
             Assert.That(stored.ArchivedAt!.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
         });
 
-        var error = Assert.ThrowsAsync<PostgresException>(async () =>
-            await db.Database.ExecuteSqlInterpolatedAsync(
+        var result = await CourseDatabaseResult.ExecuteAsync(() =>
+            db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE courses.\"Courses\" SET \"ArchivedAt\" = NULL WHERE \"Id\" = {course.Id}"));
-        Assert.That(error!.SqlState, Is.EqualTo(PostgresErrorCodes.CheckViolation));
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error, Is.EqualTo(CourseDatabaseResult.InvalidData));
         // Dispose rolls back the test transaction, including after the rejected statement.
     }
 }

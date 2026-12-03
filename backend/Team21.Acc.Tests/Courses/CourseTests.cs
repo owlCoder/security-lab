@@ -31,7 +31,9 @@ public class CourseTests
     public void FixedIdIsKept()
     {
         var id = Guid.NewGuid();
-        Assert.That(Course.Create("OIB", "OIB", null, Guid.NewGuid(), id).Value!.Id, Is.EqualTo(id));
+        var created = Course.Create("OIB", "OIB", null, Guid.NewGuid(), id);
+        Assert.That(created.IsSuccess, Is.True);
+        Assert.That(created.Value!.Id, Is.EqualTo(id));
         AssertValidation(Course.Create("OIB", "OIB", null, Guid.NewGuid(), Guid.Empty), "A course id must not be empty.");
     }
 
@@ -61,8 +63,12 @@ public class CourseTests
     }
 
     [Test]
-    public void DescriptionIsOptional() =>
-        Assert.That(Course.Create("OIB", "OIB", null, Guid.NewGuid()).Value!.Description, Is.Empty);
+    public void DescriptionIsOptional()
+    {
+        var created = Course.Create("OIB", "OIB", null, Guid.NewGuid());
+        Assert.That(created.IsSuccess, Is.True);
+        Assert.That(created.Value!.Description, Is.Empty);
+    }
 
     [Test]
     public void CreatorAndArchiveActorAreRequired()
@@ -88,9 +94,10 @@ public class CourseTests
 
         var result = course.Archive(actor);
 
+        Assert.That(result.IsSuccess, Is.True);
+        Assert.That(course.ArchivedAt, Is.Not.Null);
         Assert.Multiple(() =>
         {
-            Assert.That(result.IsSuccess, Is.True);
             Assert.That(course.Status, Is.EqualTo(CourseStatus.Archived));
             Assert.That(course.CanEnroll, Is.False);
             Assert.That(course.IsDeleted, Is.False);
@@ -109,7 +116,7 @@ public class CourseTests
     public void RepeatedArchiveKeepsOriginalActorAndTime()
     {
         var course = TestCourses.New("OIB", "OIB", null, Guid.NewGuid());
-        course.Archive(Guid.NewGuid());
+        Assert.That(course.Archive(Guid.NewGuid()).IsSuccess, Is.True);
         var original = (course.ArchivedAt, course.ArchivedBy, course.UpdatedBy);
 
         var again = course.Archive(Guid.NewGuid());

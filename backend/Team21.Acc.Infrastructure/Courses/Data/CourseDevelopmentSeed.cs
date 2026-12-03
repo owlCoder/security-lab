@@ -7,7 +7,7 @@ namespace Team21.Acc.Infrastructure.Courses.Data;
 /// <summary>Opt-in sample data. Never called automatically by migrations or application startup.</summary>
 public static class CourseDevelopmentSeed
 {
-    private static readonly Guid SampleActor = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    private const string SampleActorId = "00000000-0000-0000-0000-000000000001";
 
     /// <summary>
     /// Adds the missing sample courses. Outside Development and Testing it answers Forbidden and writes nothing.
@@ -18,13 +18,18 @@ public static class CourseDevelopmentSeed
         if (environmentName is not ("Development" or "Testing"))
             return Error.Forbidden("Sample courses are allowed only in Development or Testing.");
 
+        if (cancellationToken.IsCancellationRequested)
+            return Error.Internal("Course sample initialization was canceled.");
+        if (!Guid.TryParse(SampleActorId, out var sampleActor))
+            return Error.Validation("The sample course creator id is invalid.");
+
         var definitions = new[]
         {
-            Sample("21000000-0000-0000-0000-000000000001", "OIB-2026", "Osnove informacione bezbednosti",
+            Sample(sampleActor, "21000000-0000-0000-0000-000000000001", "OIB-2026", "Osnove informacione bezbednosti",
                 "Laboratorijske vežbe: kontrola pristupa i analiza bezbednosnih događaja."),
-            Sample("21000000-0000-0000-0000-000000000002", "WEB-2026", "Bezbednost veb aplikacija",
+            Sample(sampleActor, "21000000-0000-0000-0000-000000000002", "WEB-2026", "Bezbednost veb aplikacija",
                 "Razvojni kurs za proveru autorizacije i validacije ulaza."),
-            Sample("21000000-0000-0000-0000-000000000003", "OIB-2025", "OIB — prethodna generacija",
+            Sample(sampleActor, "21000000-0000-0000-0000-000000000003", "OIB-2025", "OIB — prethodna generacija",
                 "Arhivirani testni kurs; postojeća istorija ostaje dostupna.", archived: true)
         };
 
@@ -36,25 +41,67 @@ public static class CourseDevelopmentSeed
             samples.Add(definition.Value!);
         }
 
-        var ids = samples.Select(course => course.Id).ToArray();
-        // Include soft-deleted samples: seeding must never recreate or overwrite existing records.
-        var existing = await context.Courses.IgnoreQueryFilters()
-            .Where(course => ids.Contains(course.Id))
-            .Select(course => course.Id).ToListAsync(cancellationToken);
+        var addedSamples = new List<Course>();
+        try
+        {
+            var ids = samples.Select(course => course.Id).ToArray();
+            // Include soft-deleted samples: seeding must never recreate or overwrite existing records.
+            var existing = await context.Courses.IgnoreQueryFilters()
+                .Where(course => ids.Contains(course.Id))
+                .Select(course => course.Id).ToListAsync(cancellationToken);
 
-        context.Courses.AddRange(samples.Where(course => !existing.Contains(course.Id)));
-        await context.SaveChangesAsync(cancellationToken);
-        return Result.Success();
+            addedSamples.AddRange(samples.Where(course => !existing.Contains(course.Id)));
+            context.Courses.AddRange(addedSamples);
+            await context.SaveChangesAsync(cancellationToken);
+            return Result.Success();
+        }
+        catch (OperationCanceledException)
+        {
+            var cleanup = DiscardPendingSamples(context, addedSamples);
+            if (cleanup.IsFailure)
+                return cleanup;
+            return Error.Internal("Course sample initialization was canceled.");
+        }
+        catch (Exception)
+        {
+            var cleanup = DiscardPendingSamples(context, addedSamples);
+            if (cleanup.IsFailure)
+                return cleanup;
+            return Error.Internal("Course sample data could not be initialized.");
+        }
     }
 
-    private static Result<Course> Sample(string id, string code, string name, string description, bool archived = false)
+    private static Result DiscardPendingSamples(ICoursesDbContext context, List<Course> samples)
     {
-        var created = Course.Create(code, name, description, SampleActor, Guid.Parse(id));
+        try
+        {
+            if (samples.Count == 0)
+                return Result.Success();
+
+            foreach (var entry in context.ChangeTracker.Entries<Course>()
+                         .Where(entry => entry.State == EntityState.Added && samples.Contains(entry.Entity)).ToArray())
+            {
+                entry.State = EntityState.Detached;
+            }
+            return Result.Success();
+        }
+        catch (Exception)
+        {
+            return Error.Internal("Course sample cleanup failed. Use a new database context before retrying.");
+        }
+    }
+
+    private static Result<Course> Sample(Guid sampleActor, string id, string code, string name, string description, bool archived = false)
+    {
+        if (!Guid.TryParse(id, out var sampleId))
+            return Error.Validation("The sample course id is invalid.");
+
+        var created = Course.Create(code, name, description, sampleActor, sampleId);
         if (created.IsFailure || !archived)
             return created;
 
         var course = created.Value!;
-        var archivedResult = course.Archive(SampleActor);
+        var archivedResult = course.Archive(sampleActor);
         return archivedResult.IsSuccess ? course : archivedResult.Error!;
     }
 }
