@@ -78,7 +78,7 @@ flowchart LR
 - `GET /api/revisions/mine` i `GET /api/revisions/{id}` podržavaju postojeći prikaz liste i detalja. Bez dozvole za detalj vraća se `404`.
 - `POST /api/revisions/{id}/submit|approve|return` koristi `Idempotency-Key` (1–128 ASCII slova, cifara, crtica ili donjih crta), `rowVersion` kao decimalni string i `contentHash` kao 64 mala heksadecimalna znaka. `return` zahteva komentar do 1000 znakova nakon trimovanja. `approve` prima opciono obrazloženje do 1000 znakova; prazan ili samo razmaci se čuva kao da komentara nema. `submit` ne prima komentar.
 - `409 revision_changed` označava zastarelu verziju ili drugi hash. `409 idempotency_key_reused` označava ponavljanje ključa sa promenjenim zahtevom. `422 validation_failed` vraća greške validatora. `503 publication_unavailable` označava da nema pouzdanog sadržaja za objavu.
-- Autor revizije i akter svake odluke u istoriji prikazuju se e-mailom naloga iz Identity modula (`IAccountEmailReader`, jedan upit po zahtevu). Ako nalog ne postoji, `displayName` ostaje ID naloga.
+- Autor revizije i akter svake odluke u istoriji prikazuju se e-mailom naloga iz Identity modula (`IAccountEmailReader`, jedan upit po zahtevu). Ako nalog ne postoji, `displayName` ostaje ID naloga. Ako čitanje iz Identity modula ne uspe (npr. baza nije dostupna), servis upisuje upozorenje u log samo sa tipom greške i prikazuje ID-jeve; čitanje revizije i liste ne pada sa `500`, jer prikaz imena nije bezbednosno kritičan. Prekid zahteva (`OperationCanceledException`) se ne hvata.
 - Ponovljeni uspešan zahtev istog aktera za istu reviziju vraća stanje i istoriju do originalne operacije, uz trenutno izračunate dozvole. Provera pristupa važi i pri ponavljanju. Ključ, verzija, odluka, komentar i rezultat ostaju upisani posle restarta.
 
 `FOR UPDATE` zaključava red revizije, `FOR SHARE` štiti politiku tokom odluke, a EF proverava `RowVersion`. Pri objavi se SHA-256 računa nad kopijom tačnih validiranih bajtova. Zaključavanje po ID-u laboratorije i jedinstveni indeks sprečavaju dodelu istog broja dvema objavama. Brojevi počinju od 1 u ovom skladištu. U slučaju zajedničkog REV-01 skladišta treba usaglasiti jedan izvor brojeva. Transakcija upisuje stanje, odluku i potvrdu zajedno.
@@ -125,6 +125,9 @@ Ovaj ugovor validira konfiguraciju pre objave. Izvršavanje evaluacije nad stude
 | REV-01 / REV-02 | Objave dve definicije iste laboratorije i pokušaji sa neispravnim tipom ili referentnim skupom | Objave dobijaju brojeve 1 i 2 i različite snapshot-e. Neispravne definicije daju 422 i ostaju na pregledu. | `Publish_UsesStoredDefinitionAndValidatesEvaluator` |
 | REV-02 / SEC-08 | Odobrenje nevalidnih ili promenjenih bajtova | 422 ili 409; stanje i istorija ostaju bez objave | `Approve_InvalidOrChangedSnapshot_DoesNotPublish` |
 | REV-05 | Vraćanje, ponovna predaja i pokušaj starom verzijom | Komentar se čuva, a stara komanda se odbija | `ReturnThenSubmit_KeepsCommentAndRejectsStaleRetryWithNewKey` |
+| REV-05 / AUD-02 | Odobrenje sa obrazloženjem na pravom PostgreSQL-u | Obrazloženje se upisuje u potvrdu operacije i vraća u istoriji odluka kao `Approved` sa brojem revizije 1 | `ApproveWithComment_StoresCommentAndShowsItInDecisionHistory` |
+| REV-05 / AUD-02 | Istorija odluka sa poznatim i nepoznatim nalogom | Autor se prikazuje e-mailom, nepoznat akter ID-jem | `Detail_ShowsAccountEmailsAndFallsBackToIdForUnknownAccount` |
+| REV-05 | Čitanje e-mailova iz Identity modula baci izuzetak | Detalj revizije se vraća, autor i akteri se prikazuju ID-jevima | `Detail_EmailLookupFails_FallsBackToIdsInsteadOfFailing` |
 | OPS-01 | Učitan model i poslednja migracija | Migracija je registrovana i odgovara modelu | `ReviewOperationsMigration_MatchesRuntimeModel` |
 
 ```sh
