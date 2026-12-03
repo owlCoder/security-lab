@@ -62,8 +62,8 @@ public sealed partial class AdministrationHttpTests
         await using (var catalog = CoursesDb())
         {
             await catalog.Database.MigrateAsync();
-            catalog.Courses.Add(new Course("COURSE-A", "Catalog name A", "", DemoStore.Admin) { Id=DemoStore.Course });
-            catalog.Courses.Add(new Course("COURSE-B", "Catalog name B", "", DemoStore.OtherAdmin) { Id=DemoStore.OtherCourse });
+            catalog.Courses.Add(Course.Create("COURSE-A", "Catalog name A", "", DemoStore.Admin, DemoStore.Course).Value!);
+            catalog.Courses.Add(Course.Create("COURSE-B", "Catalog name B", "", DemoStore.OtherAdmin, DemoStore.OtherCourse).Value!);
             await catalog.SaveChangesAsync();
         }
         Assert.That(await AdministrationSchema.MigrateAsync(connection), Is.EqualTo(AdministrationMaintenanceStatus.Completed));

@@ -2,37 +2,18 @@ using Team21.Acc.Core.Common;
 
 namespace Team21.Acc.Core.Courses;
 
+/// <summary>
+/// A course (ACC-01). Built only through <see cref="Create"/>, which answers a <see cref="Result{T}"/>
+/// instead of throwing, so an invalid course can't exist and callers get the reason as an <see cref="Error"/>.
+/// </summary>
 public class Course : BaseEntity
 {
     public const int MaxCodeLength = 32;
     public const int MaxNameLength = 200;
     public const int MaxDescriptionLength = 4000;
 
-    // Used by EF when loading an existing course.
+    // EF uses this when loading an existing course; Create uses it after validation.
     private Course() { }
-
-    public Course(string code, string name, string? description, Guid createdBy)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(code);
-        code = code.Trim().ToUpperInvariant();
-        if (code.Length > MaxCodeLength)
-            throw new ArgumentException($"Course code must not exceed {MaxCodeLength} characters.", nameof(code));
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        name = name.Trim();
-        description = description?.Trim() ?? string.Empty;
-
-        if (name.Length > MaxNameLength)
-            throw new ArgumentException($"Course name must not exceed {MaxNameLength} characters.", nameof(name));
-        if (description.Length > MaxDescriptionLength)
-            throw new ArgumentException($"Course description must not exceed {MaxDescriptionLength} characters.", nameof(description));
-        if (createdBy == Guid.Empty)
-            throw new ArgumentException("A course creator is required.", nameof(createdBy));
-
-        Code = code;
-        Name = name;
-        Description = description;
-        CreatedBy = createdBy;
-    }
 
     public string Code { get; private set; } = string.Empty;
     public string Name { get; private set; } = string.Empty;
@@ -47,19 +28,64 @@ public class Course : BaseEntity
     /// </summary>
     public bool CanEnroll => Status == CourseStatus.Active && !IsDeleted;
 
-    /// <summary>Repeated archiving preserves the original archive actor and time.</summary>
-    public void Archive(Guid archivedBy)
+    /// <summary>
+    /// Validates and normalizes the input (trimmed, code in upper case, missing description is empty)
+    /// and returns the new active course, or a Validation error naming the first rule that failed.
+    /// </summary>
+    /// <param name="id">A fixed id for seed and fixture data; a new id when omitted.</param>
+    public static Result<Course> Create(
+        string? code, string? name, string? description, Guid createdBy, Guid? id = null)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            return Error.Validation("Course code is required.");
+        if (string.IsNullOrWhiteSpace(name))
+            return Error.Validation("Course name is required.");
+
+        var normalizedCode = code.Trim().ToUpperInvariant();
+        var normalizedName = name.Trim();
+        var normalizedDescription = description?.Trim() ?? string.Empty;
+
+        if (normalizedCode.Length > MaxCodeLength)
+            return Error.Validation("Course code is too long.");
+        if (normalizedName.Length > MaxNameLength)
+            return Error.Validation("Course name is too long.");
+        if (normalizedDescription.Length > MaxDescriptionLength)
+            return Error.Validation("Course description is too long.");
+        if (createdBy == Guid.Empty)
+            return Error.Validation("A course creator is required.");
+        if (id == Guid.Empty)
+            return Error.Validation("A course id must not be empty.");
+
+        var course = new Course
+        {
+            Code = normalizedCode,
+            Name = normalizedName,
+            Description = normalizedDescription,
+            CreatedBy = createdBy
+        };
+        if (id is { } fixedId)
+            course.Id = fixedId;
+
+        return course;
+    }
+
+    /// <summary>
+    /// Archives the course. Repeated archiving succeeds and keeps the original archive actor and time.
+    /// A missing actor is a Validation error, a deleted course a Conflict; the course is unchanged then.
+    /// </summary>
+    public Result Archive(Guid archivedBy)
     {
         if (archivedBy == Guid.Empty)
-            throw new ArgumentException("An archive actor is required.", nameof(archivedBy));
+            return Error.Validation("An archive actor is required.");
         if (IsDeleted)
-            throw new InvalidOperationException("A deleted course cannot be archived.");
+            return Error.Conflict("A deleted course cannot be archived.");
         if (Status == CourseStatus.Archived)
-            return;
+            return Result.Success();
 
         Status = CourseStatus.Archived;
         ArchivedAt = DateTime.UtcNow;
         ArchivedBy = archivedBy;
         UpdatedBy = archivedBy;
+        return Result.Success();
     }
 }

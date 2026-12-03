@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Team21.Acc.Core.Common;
 using Team21.Acc.Core.Courses;
 using Team21.Acc.Infrastructure.Common;
 using Team21.Acc.Infrastructure.Courses.Configurations;
@@ -134,9 +135,9 @@ public class CoursePersistenceTests
     {
         var original = await InsertCourse();
         await using var db = NewContext();
-        db.Courses.Add(new Course("OIB-OTHER", original.Name, null, Guid.NewGuid()));
+        db.Courses.Add(TestCourses.New("OIB-OTHER", original.Name, null, Guid.NewGuid()));
         await db.SaveChangesAsync();
-        db.Courses.Add(new Course("OTHER", "Other", null, Guid.NewGuid()) { Id = original.Id });
+        db.Courses.Add(TestCourses.New("OTHER", "Other", null, Guid.NewGuid(), original.Id));
         Assert.ThrowsAsync<DbUpdateException>(async () => await db.SaveChangesAsync());
     }
 
@@ -149,7 +150,7 @@ public class CoursePersistenceTests
         original.Archive(Guid.NewGuid());
         await db.SaveChangesAsync();
         db.ClearChangeTracker();
-        db.Courses.Add(new Course(original.Code.ToLowerInvariant(), "Other", null, Guid.NewGuid()));
+        db.Courses.Add(TestCourses.New(original.Code.ToLowerInvariant(), "Other", null, Guid.NewGuid()));
         Assert.ThrowsAsync<DbUpdateException>(async () => await db.SaveChangesAsync());
     }
 
@@ -157,7 +158,7 @@ public class CoursePersistenceTests
     public async Task SampleDataIsRepeatableAndNeverOverwritesExistingOrDeletedCourses()
     {
         await using var db = NewContext();
-        await CourseDevelopmentSeed.SeedAsync(db, "Testing");
+        Assert.That((await CourseDevelopmentSeed.SeedAsync(db, "Testing")).IsSuccess, Is.True);
         var sample = await db.Courses.FirstAsync(course => course.Status == CourseStatus.Active);
         sample.Archive(Guid.NewGuid());
         sample.IsDeleted = true;
@@ -165,7 +166,7 @@ public class CoursePersistenceTests
         var archivedBy = sample.ArchivedBy;
         db.ClearChangeTracker();
 
-        await CourseDevelopmentSeed.SeedAsync(db, "Testing");
+        Assert.That((await CourseDevelopmentSeed.SeedAsync(db, "Testing")).IsSuccess, Is.True);
         Assert.That(await db.Courses.IgnoreQueryFilters().CountAsync(), Is.EqualTo(3));
         Assert.That(await db.Courses.CountAsync(), Is.EqualTo(2));
         var kept = await db.Courses.IgnoreQueryFilters().SingleAsync(course => course.Id == sample.Id);
@@ -179,7 +180,9 @@ public class CoursePersistenceTests
     public async Task SampleDataIsRejectedOutsideDevelopmentAndTesting(string environment)
     {
         await using var db = NewContext();
-        Assert.ThrowsAsync<InvalidOperationException>(() => CourseDevelopmentSeed.SeedAsync(db, environment));
+        var result = await CourseDevelopmentSeed.SeedAsync(db, environment);
+        Assert.That(result.IsFailure, Is.True);
+        Assert.That(result.Error!.Type, Is.EqualTo(ErrorType.Forbidden));
         Assert.That(await db.Courses.CountAsync(), Is.Zero);
     }
 
@@ -190,7 +193,7 @@ public class CoursePersistenceTests
         await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
         await connection.OpenAsync();
         var historyOptions = new DbContextOptionsBuilder<HistoryContext>().UseSqlite(connection).Options;
-        var course = new Course("OIB", "OIB", "Istorijski rezultati", Guid.NewGuid());
+        var course = TestCourses.New("OIB", "OIB", "Istorijski rezultati", Guid.NewGuid());
         var historyId = Guid.NewGuid();
         await using (var seed = new HistoryContext(historyOptions))
         {
@@ -238,7 +241,7 @@ public class CoursePersistenceTests
     private async Task<Course> InsertCourse()
     {
         await using var db = NewContext();
-        var course = new Course("OIB", "OIB", "Sačuvani podaci", Guid.NewGuid());
+        var course = TestCourses.New("OIB", "OIB", "Sačuvani podaci", Guid.NewGuid());
         db.Courses.Add(course);
         await db.SaveChangesAsync();
         return course;

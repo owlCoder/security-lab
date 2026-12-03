@@ -25,7 +25,7 @@ public class CoursePostgreSqlTests
         await using var db = new CoursesDbContext(options.Options);
         await db.Database.MigrateAsync();
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var course = new Course(Guid.NewGuid().ToString("N"), "PostgreSQL OIB test", "History must survive", Guid.NewGuid());
+        var course = TestCourses.New(Guid.NewGuid().ToString("N"), "PostgreSQL OIB test", "History must survive", Guid.NewGuid());
         db.Courses.Add(course);
         await db.SaveChangesAsync();
         var createdAt = course.CreatedAt;
