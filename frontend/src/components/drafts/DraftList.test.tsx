@@ -21,7 +21,7 @@ const drafts: Draft[] = [
     title: 'Pregled bezbednosnih događaja',
     goal: 'Analiza bezbednosnih događaja',
     type: 'LogAnalysis',
-    status: 'Published',
+    status: 'InReview',
   },
 ]
 
@@ -47,8 +47,9 @@ describe('AUT-01 DraftList', () => {
     expect(screen.getByText('Kontrola pristupa')).not.toBeNull()
     expect(screen.getByText('Analiza logova')).not.toBeNull()
     expect(screen.getByText('Nacrt')).not.toBeNull()
-    expect(screen.getByText('Objavljena')).not.toBeNull()
+    expect(screen.getByText('Na pregledu')).not.toBeNull()
     expect(screen.queryByText('AccessControl')).toBeNull()
+    expect(screen.queryByText('InReview')).toBeNull()
   })
 
   it('dugme za otvaranje ima jedinstven pristupačan naziv', () => {
