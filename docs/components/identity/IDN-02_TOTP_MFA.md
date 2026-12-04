@@ -173,8 +173,7 @@ Odgovori potvrde:
 | uspeh: MFA uključen i sesija rotirana | 200 | (bez tela), nov session cookie i CSRF token |
 | kod nedostaje | 400 | `invalid_request` |
 | pogrešan ili ponovljen kod, nema važećeg enrollment-a, MFA već uključen, neaktivna sesija | 401 | `invalid_mfa` |
-| rotacija sesije odbijena ili nije auditovana | 401 | `session_invalid`, cookie i CSRF se brišu |
-| problem persistence-a ili audit zapis `auth.mfa.enabled` nije upisan | 503 | `mfa_unavailable` |
+| problem persistence-a, audit zapis `auth.mfa.enabled` nije upisan, ili rotacija sesije odbijena ili nije auditovana | 503 | `mfa_unavailable`; cookie i CSRF ostaju isti |
 
 ### 4.0 Potvrda i rotacija sesije su jedna transakcija (IDN-11, #485)
 
@@ -188,15 +187,21 @@ konekciji:
 2. u istoj transakciji poziva port `ISensitiveChangeSessionRotation` (Identity interfejs). Implementacija je u
    SessionSecurity modulu (`SensitiveChangeSessionRotation`, Tim 09) i poziva postojeći `IRotateSessionUseCase`.
    `IdentitySessionRotationStore` i `AuditSessionSecurityAuditWriter` koriste otvorenu transakciju
-   `PlatformIdentityDbContext`-a zahteva, pa se i zamena tokena i zapis `session.rotated` upisuju u nju;
+   `PlatformIdentityDbContext`-a zahteva, pa se i zamena tokena i zapis `session.rotated` upisuju u nju. Pridruživanje
+   je eksplicitno: `SensitiveChangeSessionRotation` samo za vreme svog poziva upisuje tu transakciju u scoped
+   `ISessionRotationTransaction` (pre toga proverava da je baš ona otvorena na kontekstu) i briše je u `finally`. Ostale
+   rotacije (prijava, hook za promenu privilegija) uvek imaju svoju transakciju i audit van tuđe transakcije, i kada je
+   neka transakcija slučajno otvorena;
 3. commit ide tek kada je rotacija uspela. Kontroler tek posle commit-a postavlja nov cookie.
 
 Zato važi „sve ili ništa“: ili je MFA uključen i sesija rotirana (stari token opozvan, oba audit zapisa sačuvana),
 ili se ništa ne menja. Ako je rotacija odbijena ili njen audit nije upisan, transakcija se ne commit-uje: MFA ostaje
-isključen, pending enrollment ostaje isti (ponovna potvrda sa novim kodom je moguća), stara sesija u bazi ostaje
-tačno kakva je bila, a rollback briše i oba zapisa iz transakcije. Odgovor je `401 session_invalid` i brisanje
-cookie-ja (fail-closed, korisnik se ponovo prijavljuje). Odbijanje se zatim, van transakcije, beleži kao
-`auth.mfa.enabled` Failure sa `reasonCode = session_rotation_failed`. Nema kompenzacije (uključi pa isključi): ona
+isključen, pending enrollment ostaje isti, stara sesija u bazi ostaje tačno kakva je bila (i njen opoziv iz
+`SessionRotationService` se poništava), a rollback briše i oba zapisa iz transakcije. Pošto se ništa nije promenilo,
+odgovor je `503 mfa_unavailable`, a cookie i CSRF token ostaju isti: stara sesija i dalje važi i korisnik može da
+ponovi potvrdu sa novim kodom. `MfaService` već drži lock aktivne sesije, pa je u praksi jedini razlog odbijanja
+privremeni neuspeh upisa `session.rotated`. Odbijanje se zatim, van transakcije, beleži kao `auth.mfa.enabled`
+Failure sa `reasonCode = session_rotation_failed`. Nema kompenzacije (uključi pa isključi): ona
 bi ostavila prozor u kome je MFA uključen sa starom sesijom, a i samo poništavanje može da ne uspe.
 
 ### 4.0.1 Ponovljena potvrda ostaje `401 invalid_mfa` (namerno)
