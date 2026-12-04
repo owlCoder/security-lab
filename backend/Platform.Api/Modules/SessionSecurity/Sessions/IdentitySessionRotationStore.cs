@@ -76,7 +76,12 @@ internal sealed class IdentitySessionRotationStore(
             return SessionRotationStoreStatus.NotFound;
         }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // #485: a caller that already holds a transaction on this context (MFA enrollment, through
+        // SensitiveChangeSessionRotation) commits the rotation together with its own change, so the store neither
+        // begins nor commits one then. An early return below changes nothing in either case.
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
 
         // D13: the session key is read without a lock, so the account can be locked before the session.
         var key = await FindKeyAsync(oldHash, cancellationToken);
@@ -103,7 +108,11 @@ internal sealed class IdentitySessionRotationStore(
             return SessionRotationStoreStatus.AlreadyRevoked;
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return SessionRotationStoreStatus.Rotated;
     }
 

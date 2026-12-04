@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Platform.Api.Modules.SessionSecurity.Sessions;
 using Platform.Audit.Contracts;
 using Platform.SessionSecurity.Contracts;
 
@@ -12,8 +13,16 @@ namespace Platform.Api.Modules.SessionSecurity.Audit;
 /// (AUD-10). The draft holds only the trigger and the reason code, never a token, a token hash,
 /// a session handle or a chain ID (AUD-03). The Audit module sets the event time.
 /// </summary>
+/// <remarks>
+/// #485: when the request's identity database context has an open transaction (the MFA enrollment
+/// rotates the session inside its own transaction), the record is written in that transaction through
+/// <see cref="ITransactionalAuditWriter"/>, so a rollback removes it together with the rotation. Otherwise it is
+/// written on its own through <see cref="ITrustedAuditWriter"/>, as before.
+/// </remarks>
 internal sealed class AuditSessionSecurityAuditWriter(
     ITrustedAuditWriter writer,
+    ITransactionalAuditWriter transactionalWriter,
+    IOpenIdentityTransaction openTransaction,
     ILogger<AuditSessionSecurityAuditWriter> logger) : ISessionSecurityAuditWriter
 {
     public async ValueTask<bool> TryWriteAsync(
@@ -28,7 +37,9 @@ internal sealed class AuditSessionSecurityAuditWriter(
 
         try
         {
-            var result = await writer.WriteAsync(draft, context, cancellationToken);
+            var result = openTransaction.Current is { } transaction
+                ? await transactionalWriter.WriteAsync(draft, context, transaction, cancellationToken)
+                : await writer.WriteAsync(draft, context, cancellationToken);
             if (result.IsRecorded)
             {
                 return true;

@@ -1,3 +1,6 @@
+using System.Data.Common;
+using Moq;
+using Platform.Api.Modules.SessionSecurity.Sessions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -148,6 +151,12 @@ public sealed class SessionSecurityModuleTests
         // prepares for IdentitySessionRotationStore, which Platform.Identity.Tests/SessionSecurity
         // will cover over PostgreSQL once it exists.
         services.Replace(ServiceDescriptor.Singleton<ISessionRotationStore, InMemorySessionRotationStore>());
+        // #485: without an open identity transaction the rotation audits through the trusted writer, so the
+        // transactional writer (strict, no setup) must never be called here.
+        var noTransaction = new Mock<IOpenIdentityTransaction>(MockBehavior.Strict);
+        noTransaction.SetupGet(open => open.Current).Returns((DbTransaction?)null);
+        services.Replace(ServiceDescriptor.Singleton(noTransaction.Object));
+        services.AddSingleton(new Mock<ITransactionalAuditWriter>(MockBehavior.Strict).Object);
         return services.BuildServiceProvider(new ServiceProviderOptions
         {
             ValidateOnBuild = true,

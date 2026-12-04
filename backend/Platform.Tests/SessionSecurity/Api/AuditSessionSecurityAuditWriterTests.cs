@@ -1,6 +1,9 @@
+using System.Data.Common;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Platform.Api.Modules.SessionSecurity.Audit;
+using Platform.Api.Modules.SessionSecurity.Sessions;
 using Platform.Audit.Contracts;
 using Platform.SessionSecurity.Contracts;
 using Platform.SessionSecurity.Domain;
@@ -231,8 +234,63 @@ public sealed class AuditSessionSecurityAuditWriterTests
         });
     }
 
+    // #485: inside an open identity transaction the record goes into that transaction, not through the trusted writer.
+
+    [Test]
+    public async Task TryWriteAsync_InsideAnOpenIdentityTransaction_WritesInThatTransaction()
+    {
+        // Arrange
+        var trusted = new RecordingTrustedAuditWriter();
+        var transaction = new Mock<DbTransaction>().Object;
+        var transactional = new Mock<ITransactionalAuditWriter>(MockBehavior.Strict);
+        transactional.Setup(writer => writer.WriteAsync(
+                It.IsAny<AuditEventDraft>(), It.IsAny<AuditContext>(), transaction, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AuditWriteResult.Recorded(Guid.NewGuid()));
+
+        // Act
+        var written = await CreateWriter(trusted, transactional.Object, transaction).TryWriteAsync(Entry());
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(written, Is.True);
+            Assert.That(trusted.Writes, Is.Empty);
+        });
+        transactional.Verify(writer => writer.WriteAsync(
+            It.Is<AuditEventDraft>(draft => draft.EventType == AuditEventTypes.SessionRotated),
+            new AuditContext(AuditActor.ForUser(UserId), CorrelationId), transaction, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Test]
+    public async Task TryWriteAsync_InsideAnOpenIdentityTransaction_WhenNotRecorded_ReturnsFalse()
+    {
+        // Arrange
+        var transaction = new Mock<DbTransaction>().Object;
+        var transactional = new Mock<ITransactionalAuditWriter>(MockBehavior.Strict);
+        transactional.Setup(writer => writer.WriteAsync(
+                It.IsAny<AuditEventDraft>(), It.IsAny<AuditContext>(), transaction, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AuditWriteResult.Unavailable());
+
+        // Act
+        var written = await CreateWriter(new RecordingTrustedAuditWriter(), transactional.Object, transaction)
+            .TryWriteAsync(Entry());
+
+        // Assert
+        Assert.That(written, Is.False);
+    }
+
+    // Without an open identity transaction the transactional writer must not be called (strict mock, no setup).
     private static AuditSessionSecurityAuditWriter CreateWriter(RecordingTrustedAuditWriter trusted) =>
-        new(trusted, NullLogger<AuditSessionSecurityAuditWriter>.Instance);
+        CreateWriter(trusted, new Mock<ITransactionalAuditWriter>(MockBehavior.Strict).Object, transaction: null);
+
+    private static AuditSessionSecurityAuditWriter CreateWriter(
+        RecordingTrustedAuditWriter trusted, ITransactionalAuditWriter transactional, DbTransaction? transaction)
+    {
+        var openTransaction = new Mock<IOpenIdentityTransaction>(MockBehavior.Strict);
+        openTransaction.SetupGet(open => open.Current).Returns(transaction);
+        return new(trusted, transactional, openTransaction.Object, NullLogger<AuditSessionSecurityAuditWriter>.Instance);
+    }
 
     private static SessionSecurityAuditEntry Entry() => new(
         SessionSecurityAuditEvents.SessionRotated,
