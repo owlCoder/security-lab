@@ -264,7 +264,7 @@ All scenarios passed on 2026-12-04 (see below).
   | #424 | Vojin Čakan, Luka Suković | Login retirement, privilege change hook, absolute expiry in the cookie, HTTP tests |
   | #475 | David Blagojević | #323: `Result` types, no exceptions in the module, adapters and tests |
   | #479 | David Blagojević | Rotation after MFA enrollment (IDN-18), reader limit (#326) |
-  | #490 | David Blagojević | #485: MFA enrollment and its rotation in one transaction, `503` with the cookie kept on a refused rotation |
+  | #490 | David Novaković (Team 1) | #485: MFA enrollment and its rotation in one transaction, `503` with the cookie kept on a refused rotation |
   | this PR | David Blagojević | This document and the IDN-11 parts of the Team 1 documents |
 
 - Run instructions:
