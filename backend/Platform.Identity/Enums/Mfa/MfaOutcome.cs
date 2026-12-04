@@ -11,8 +11,9 @@ public enum MfaOutcome
     Unavailable,
 
     /// <summary>
-    /// IDN-11 (#485): the code was right, but the session could not be rotated in the same transaction, so MFA was
-    /// not enabled. The caller answers <c>401 session_invalid</c> and deletes the cookie.
+    /// IDN-11 (#485): the code was right, but the session could not be rotated in the same transaction, so nothing
+    /// was changed: MFA is off and the old session is still valid. The caller answers <c>503 mfa_unavailable</c> and
+    /// keeps the cookie, so the client can retry.
     /// </summary>
     SessionRotationFailed
 }

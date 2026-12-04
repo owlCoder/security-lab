@@ -152,22 +152,19 @@ public class AuthController(
                 // rotation, so the old cookie is rejected from now on and this one is the only valid session.
                 Response.Cookies.Append(SessionCookie.Name, session!.Token, SessionCookie.Options(session.ExpiresAt));
                 // US-15: the CSRF token is bound to the session, so the one of the old session stops working now.
-                if (HttpContext.RequestServices?.GetService<IAntiforgery>() is { } antiforgery)
-                {
-                    HttpContext.Items[CsrfSessionBinding.SessionOverrideKey] = session.Token;
-                    CsrfToken.Issue(HttpContext, antiforgery);
-                }
+                // Required, as in the rotation hook: without it the client would keep a token bound to the revoked
+                // session, so a missing registration must fail loudly.
+                HttpContext.Items[CsrfSessionBinding.SessionOverrideKey] = session.Token;
+                CsrfToken.Issue(HttpContext, HttpContext.RequestServices.GetRequiredService<IAntiforgery>());
                 return Ok();
             case MfaOutcome.SessionRotationFailed:
-                // The rotation was refused, so MFA was not enabled either. Fail closed as the rotation hook does:
-                // the cookie is deleted and the user signs in again.
-                Response.Cookies.Delete(SessionCookie.Name, SessionCookie.Options(DateTimeOffset.UnixEpoch));
-                CsrfToken.Clear(Response);
-                return Unauthorized(new { code = "session_invalid" });
+            case MfaOutcome.Unavailable:
+                // #485: a refused rotation (in practice a failed session.rotated write) rolled everything back: MFA
+                // is off, the pending enrollment and the old session are unchanged. The cookie and the CSRF token
+                // stay as they are and the client may retry, as after any other temporary failure.
+                return StatusCode(503, new { code = "mfa_unavailable" });
             case MfaOutcome.InvalidRequest:
                 return BadRequest(new { code = "invalid_request" });
-            case MfaOutcome.Unavailable:
-                return StatusCode(503, new { code = "mfa_unavailable" });
             default:
                 // #485: AlreadyEnabled gets the same answer as a wrong code on purpose. This endpoint has no password
                 // step-up, so a different answer would tell anyone holding the cookie whether MFA is on.
