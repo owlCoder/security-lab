@@ -1,3 +1,4 @@
+using Platform.Identity.Interfaces.Sessions;
 using Platform.SessionSecurity.Application;
 using Platform.SessionSecurity.Contracts;
 using Platform.SessionSecurity.Infrastructure;
@@ -18,6 +19,7 @@ public static class SessionSecurityRotationRegistration
         services.AddScoped<ISearchLoginHistoryUseCase, LoginHistoryService>();
         services.AddScoped<IPreviousSessionRetirement, PreviousSessionRetirement>();
         services.AddScoped<ISessionPrivilegeChangeRotation, SessionPrivilegeChangeRotation>();
+        services.AddScoped<ISensitiveChangeSessionRotation, SensitiveChangeSessionRotation>();
         return services;
     }
 }
