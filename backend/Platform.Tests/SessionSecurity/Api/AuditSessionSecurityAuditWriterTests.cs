@@ -234,10 +234,10 @@ public sealed class AuditSessionSecurityAuditWriterTests
         });
     }
 
-    // #485: inside an open identity transaction the record goes into that transaction, not through the trusted writer.
+    // #485: when the rotation joined the caller's transaction the record goes into it, not through the trusted writer.
 
     [Test]
-    public async Task TryWriteAsync_InsideAnOpenIdentityTransaction_WritesInThatTransaction()
+    public async Task TryWriteAsync_WhenTheRotationJoinedATransaction_WritesInThatTransaction()
     {
         // Arrange
         var trusted = new RecordingTrustedAuditWriter();
@@ -263,7 +263,7 @@ public sealed class AuditSessionSecurityAuditWriterTests
     }
 
     [Test]
-    public async Task TryWriteAsync_InsideAnOpenIdentityTransaction_WhenNotRecorded_ReturnsFalse()
+    public async Task TryWriteAsync_WhenTheRotationJoinedATransaction_WhenNotRecorded_ReturnsFalse()
     {
         // Arrange
         var transaction = new Mock<DbTransaction>().Object;
@@ -280,16 +280,16 @@ public sealed class AuditSessionSecurityAuditWriterTests
         Assert.That(written, Is.False);
     }
 
-    // Without an open identity transaction the transactional writer must not be called (strict mock, no setup).
+    // Without a joined transaction the transactional writer must not be called (strict mock, no setup).
     private static AuditSessionSecurityAuditWriter CreateWriter(RecordingTrustedAuditWriter trusted) =>
         CreateWriter(trusted, new Mock<ITransactionalAuditWriter>(MockBehavior.Strict).Object, transaction: null);
 
     private static AuditSessionSecurityAuditWriter CreateWriter(
         RecordingTrustedAuditWriter trusted, ITransactionalAuditWriter transactional, DbTransaction? transaction)
     {
-        var openTransaction = new Mock<IOpenIdentityTransaction>(MockBehavior.Strict);
-        openTransaction.SetupGet(open => open.Current).Returns(transaction);
-        return new(trusted, transactional, openTransaction.Object, NullLogger<AuditSessionSecurityAuditWriter>.Instance);
+        var rotationTransaction = new Mock<ISessionRotationTransaction>(MockBehavior.Strict);
+        rotationTransaction.SetupGet(joined => joined.Current).Returns(transaction);
+        return new(trusted, transactional, rotationTransaction.Object, NullLogger<AuditSessionSecurityAuditWriter>.Instance);
     }
 
     private static SessionSecurityAuditEntry Entry() => new(

@@ -10,10 +10,11 @@ namespace Platform.Api.Modules.SessionSecurity.Rotation;
 
 /// <summary>
 /// IDN-06 / IDN-11 (#485): <see cref="ISensitiveChangeSessionRotation"/> over <see cref="IRotateSessionUseCase"/>.
-/// The caller (MfaService.ConfirmEnrollAsync) has opened a transaction on the request's identity database context
-/// (<see cref="IOpenIdentityTransaction"/>); <see cref="IdentitySessionRotationStore"/> and
-/// <see cref="Platform.Api.Modules.SessionSecurity.Audit.AuditSessionSecurityAuditWriter"/> join that transaction, so the rotation and its
-/// <c>session.rotated</c> record are committed or rolled back with the caller's change.
+/// The caller (MfaService.ConfirmEnrollAsync) has opened a transaction on the request's identity database context.
+/// For the duration of this call only, <see cref="SessionRotationTransaction"/> names that transaction, so
+/// <see cref="IdentitySessionRotationStore"/> and
+/// <see cref="Platform.Api.Modules.SessionSecurity.Audit.AuditSessionSecurityAuditWriter"/> join it explicitly: the
+/// rotation and its <c>session.rotated</c> record are committed or rolled back with the caller's change.
 /// </summary>
 /// <remarks>
 /// No cookie is written here: the caller commits first and only then hands the new token to the client, so a
@@ -22,7 +23,7 @@ namespace Platform.Api.Modules.SessionSecurity.Rotation;
 /// </remarks>
 internal sealed class SensitiveChangeSessionRotation(
     IRotateSessionUseCase rotateSessionUseCase,
-    IOpenIdentityTransaction openTransaction,
+    SessionRotationTransaction rotationTransaction,
     ILogger<SensitiveChangeSessionRotation> logger) : ISensitiveChangeSessionRotation
 {
     public async Task<RotatedSession?> RotateInTransactionAsync(
@@ -33,7 +34,7 @@ internal sealed class SensitiveChangeSessionRotation(
         CancellationToken ct)
     {
         // Outside the caller's transaction the rotation would commit on its own: refuse instead.
-        if (openTransaction.Current is not { } current || !ReferenceEquals(current, transaction))
+        if (!rotationTransaction.TryJoin(transaction))
         {
             logger.LogError("Session rotation refused: it must run in the caller's open identity transaction.");
             return null;
@@ -46,7 +47,17 @@ internal sealed class SensitiveChangeSessionRotation(
             SessionPrivilegeLevel.Authenticated,
             correlationId);
 
-        var result = await rotateSessionUseCase.RotateAsync(request, ct);
+        SessionRotationResult result;
+        try
+        {
+            result = await rotateSessionUseCase.RotateAsync(request, ct);
+        }
+        finally
+        {
+            // Only this call joins; a later rotation in the same request commits and audits on its own.
+            rotationTransaction.Leave();
+        }
+
         return result is { Succeeded: true, NewToken: { } newToken, AbsoluteExpiresAt: { } expiresAt }
             ? new RotatedSession(newToken, expiresAt)
             : null;

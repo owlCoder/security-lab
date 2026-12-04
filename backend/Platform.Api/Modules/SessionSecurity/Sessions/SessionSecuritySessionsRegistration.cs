@@ -14,7 +14,8 @@ public static class SessionSecuritySessionsRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddScoped<ISessionRotationStore, IdentitySessionRotationStore>();
-        services.AddScoped<IOpenIdentityTransaction, OpenIdentityTransaction>();
+        services.AddScoped<SessionRotationTransaction>();
+        services.AddScoped<ISessionRotationTransaction>(provider => provider.GetRequiredService<SessionRotationTransaction>());
         return services;
     }
 }

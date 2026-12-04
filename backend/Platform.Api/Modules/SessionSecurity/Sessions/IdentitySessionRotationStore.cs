@@ -45,7 +45,8 @@ namespace Platform.Api.Modules.SessionSecurity.Sessions;
 /// </remarks>
 internal sealed class IdentitySessionRotationStore(
     PlatformIdentityDbContext db,
-    IOptions<SessionOptions> sessionOptions) : ISessionRotationStore
+    IOptions<SessionOptions> sessionOptions,
+    ISessionRotationTransaction rotationTransaction) : ISessionRotationStore
 {
     private readonly SessionOptions _sessionOptions = sessionOptions.Value;
 
@@ -76,10 +77,11 @@ internal sealed class IdentitySessionRotationStore(
             return SessionRotationStoreStatus.NotFound;
         }
 
-        // #485: a caller that already holds a transaction on this context (MFA enrollment, through
-        // SensitiveChangeSessionRotation) commits the rotation together with its own change, so the store neither
-        // begins nor commits one then. An early return below changes nothing in either case.
-        await using var transaction = db.Database.CurrentTransaction is null
+        // #485: when the rotation was asked to join the caller's transaction (MFA enrollment, through
+        // SensitiveChangeSessionRotation, which checked that it is the one open on this context), the caller commits
+        // the rotation together with its own change, so the store neither begins nor commits one. An early return
+        // below changes nothing in either case.
+        await using var transaction = rotationTransaction.Current is null
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 

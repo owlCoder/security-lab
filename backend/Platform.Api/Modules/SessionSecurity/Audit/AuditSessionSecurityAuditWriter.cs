@@ -14,15 +14,16 @@ namespace Platform.Api.Modules.SessionSecurity.Audit;
 /// a session handle or a chain ID (AUD-03). The Audit module sets the event time.
 /// </summary>
 /// <remarks>
-/// #485: when the request's identity database context has an open transaction (the MFA enrollment
-/// rotates the session inside its own transaction), the record is written in that transaction through
-/// <see cref="ITransactionalAuditWriter"/>, so a rollback removes it together with the rotation. Otherwise it is
-/// written on its own through <see cref="ITrustedAuditWriter"/>, as before.
+/// #485: when the rotation was asked to join the caller's transaction (<see cref="ISessionRotationTransaction"/>,
+/// set only by the MFA enrollment), the record is written in that transaction through
+/// <see cref="ITransactionalAuditWriter"/>, so a rollback removes it together with the rotation. Every other record
+/// is written on its own through <see cref="ITrustedAuditWriter"/>, as before, even if a transaction happens to be
+/// open on the request's identity database context.
 /// </remarks>
 internal sealed class AuditSessionSecurityAuditWriter(
     ITrustedAuditWriter writer,
     ITransactionalAuditWriter transactionalWriter,
-    IOpenIdentityTransaction openTransaction,
+    ISessionRotationTransaction rotationTransaction,
     ILogger<AuditSessionSecurityAuditWriter> logger) : ISessionSecurityAuditWriter
 {
     public async ValueTask<bool> TryWriteAsync(
@@ -37,7 +38,7 @@ internal sealed class AuditSessionSecurityAuditWriter(
 
         try
         {
-            var result = openTransaction.Current is { } transaction
+            var result = rotationTransaction.Current is { } transaction
                 ? await transactionalWriter.WriteAsync(draft, context, transaction, cancellationToken)
                 : await writer.WriteAsync(draft, context, cancellationToken);
             if (result.IsRecorded)
