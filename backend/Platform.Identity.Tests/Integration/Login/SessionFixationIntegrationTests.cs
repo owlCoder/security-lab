@@ -49,6 +49,8 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
     private static HttpClient _auditedHttp = null!;
     private static WebApplicationFactory<Program> _failingAudit = null!;
     private static HttpClient _failingAuditHttp = null!;
+    private static WebApplicationFactory<Program> _trustedAuditOnly = null!;
+    private static HttpClient _trustedAuditOnlyHttp = null!;
 
     [OneTimeSetUp]
     public void CreateClients()
@@ -58,6 +60,8 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
         _auditedHttp = NoCookieClient(_audited);
         _failingAudit = HostWithFailingRotationAudit();
         _failingAuditHttp = NoCookieClient(_failingAudit);
+        _trustedAuditOnly = HostWithTrustedAuditOnly();
+        _trustedAuditOnlyHttp = NoCookieClient(_trustedAuditOnly);
     }
 
     [OneTimeTearDown]
@@ -66,8 +70,10 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
         _http.Dispose();
         _auditedHttp.Dispose();
         _failingAuditHttp.Dispose();
+        _trustedAuditOnlyHttp.Dispose();
         await _audited.DisposeAsync();
         await _failingAudit.DisposeAsync();
+        await _trustedAuditOnly.DisposeAsync();
     }
 
     [Test]
@@ -432,7 +438,7 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
 
     [Test]
     [Category("IDN-06")]
-    public async Task MfaEnrollConfirm_WhenTheRotationAuditFails_ShouldReturn401SessionInvalid_AndChangeNothing()
+    public async Task MfaEnrollConfirm_WhenTheRotationAuditFails_ShouldReturn503_KeepTheCookie_AndChangeNothing()
     {
         // Arrange
         var user = await UserTestData.AddAsync(Factory, "victim-p@example.com", Password);
@@ -451,13 +457,15 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
         var oldAfterConfirm = await SendAsync(HttpMethod.Get, MeUrl, oldToken);
 
         // Assert
-        // #485: the rotation runs in the enrollment's transaction, so its failure rolls back MFA as well. The
-        // response deletes the cookie (fail-closed), but the session row is exactly as before the request.
+        // #485: the rotation runs in the enrollment's transaction, so its failure rolls back MFA as well, and the
+        // revocation of the old session with it. Nothing changed, so the client keeps its cookie and may retry.
         Assert.Multiple(() =>
         {
-            Assert.That(confirm.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
-            Assert.That(body, Does.Contain("session_invalid"));
-            Assert.That(SessionCookieValue(confirm), Is.Empty, "the response deletes the session cookie");
+            Assert.That(confirm.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+            Assert.That(body, Does.Contain("mfa_unavailable"));
+            Assert.That(SessionCookieValue(confirm), Is.Null, "the response leaves the session cookie alone");
+            Assert.That(CookieValue(confirm, CsrfToken.ReadableCookieName), Is.Null,
+                "the response leaves the CSRF token alone");
             Assert.That(credentialsAfter!.MfaEnabled, Is.False);
             Assert.That(credentialsAfter.TotpSecretCiphertext, Is.Null);
             Assert.That(credentialsAfter.PendingTotpSecretCiphertext,
@@ -474,6 +482,79 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
             // Only the refusal outside the transaction is stored; the Success record was rolled back.
             Assert.That(enabled.Select(row => row.Outcome), Is.EqualTo(new[] { "Failure" }));
             Assert.That(enabled.Single().Raw, Does.Contain("session_rotation_failed"));
+        });
+    }
+
+    [Test]
+    [Category("IDN-06")]
+    public async Task MfaEnrollConfirm_RetryAfterAFailedRotationAudit_ShouldEnableMfa_AndRotateTheSession()
+    {
+        // Arrange
+        var user = await UserTestData.AddAsync(Factory, "victim-r@example.com", Password);
+        var oldToken = SessionCookieValue(await LoginAsync(_failingAuditHttp, user.Email, cookie: null))!;
+        var secret = await EnrollAndReadSecretAsync(_failingAuditHttp, oldToken);
+        var failed = await SendAsync(
+            _failingAuditHttp, HttpMethod.Post, MfaEnrollConfirmUrl, oldToken, new { Code = MfaTestData.CurrentCode(secret) });
+        Assert.That(failed.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+
+        // Act
+        // The same database through the host whose audit works again: the retry uses the kept cookie and a fresh code.
+        var retry = await SendAsync(
+            _http, HttpMethod.Post, MfaEnrollConfirmUrl, oldToken, new { Code = MfaTestData.NextCode(secret) });
+        var newToken = SessionCookieValue(retry);
+        var credentials = await GetAsync<MfaCredentials>(user.Id);
+        var oldAfterRetry = await SendAsync(HttpMethod.Get, MeUrl, oldToken);
+        var newAfterRetry = await SendAsync(HttpMethod.Get, MeUrl, newToken);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(retry.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(credentials!.MfaEnabled, Is.True);
+            Assert.That(newToken, Is.Not.Null.And.Not.EqualTo(oldToken));
+            Assert.That(oldAfterRetry.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+            Assert.That(newAfterRetry.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        });
+    }
+
+    // #485: only the MFA enrollment joins the caller's transaction. The other rotations commit on their own and
+    // audit through the trusted writer; this host's transactional writer is a strict mock that fails when called.
+
+    [Test]
+    public async Task RotateCurrentSession_WithAnOldSession_ShouldAuditOutsideAnyTransaction()
+    {
+        // Arrange
+        var user = await UserTestData.AddAsync(Factory, "victim-s@example.com", Password);
+        var (oldToken, oldSession) = await SessionTestData.CreateAsync(Factory, user.Id, AuthLevel.Active);
+
+        // Act
+        var (result, _) = await RotateAsync(_trustedAuditOnly, oldToken, user.Id, oldSession.SessionHandle);
+        var records = await AuditTestData.RowsAsync(user.Id, AuditEventTypes.SessionRotated);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Rotated, Is.True);
+            Assert.That(records.Select(row => row.Outcome), Is.EqualTo(new[] { "Success" }));
+        });
+    }
+
+    [Test]
+    public async Task Login_WithPlantedCookie_ShouldAuditTheRetirementOutsideAnyTransaction()
+    {
+        // Arrange
+        var user = await UserTestData.AddAsync(Factory, "victim-t@example.com", Password);
+        var (plantedToken, _) = await SessionTestData.CreateAsync(Factory, user.Id, AuthLevel.Active);
+
+        // Act
+        var login = await LoginAsync(_trustedAuditOnlyHttp, user.Email, plantedToken);
+        var records = await AuditTestData.RowsAsync(user.Id, AuditEventTypes.SessionRotated);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(login.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(records.Select(row => row.Outcome), Is.EqualTo(new[] { "Success" }));
         });
     }
 
@@ -504,6 +585,17 @@ public class SessionFixationIntegrationTests : IntegrationTestBase
         {
             services.RemoveAll<ITrustedAuditWriter>();
             services.AddScoped<ITrustedAuditWriter>(provider => provider.GetRequiredService<AuditWriter>());
+        }));
+
+    // A variant of the host that writes audit rows to PostgreSQL through the trusted writer only: a call to the
+    // transactional writer throws (strict mock without a setup), so the record would be missing.
+    private static WebApplicationFactory<Program> HostWithTrustedAuditOnly() =>
+        Factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ITrustedAuditWriter>();
+            services.AddScoped<ITrustedAuditWriter>(provider => provider.GetRequiredService<AuditWriter>());
+            services.RemoveAll<ITransactionalAuditWriter>();
+            services.AddSingleton(new Mock<ITransactionalAuditWriter>(MockBehavior.Strict).Object);
         }));
 
     // Cookies are sent explicitly per request, so no cookie jar can hide a stale or a planted cookie.
