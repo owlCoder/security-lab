@@ -99,7 +99,7 @@ public class AccessIntegrationTests
     }
 
     [Test]
-    public void CancellationDuringCentralDecisionStopsDirectServiceDraftWrite()
+    public async Task CancellationDuringCentralDecisionStopsDirectServiceDraftWrite()
     {
         using var cancellation = new CancellationTokenSource();
         using var baseline = new Kt1Factory();
@@ -111,8 +111,9 @@ public class AccessIntegrationTests
         using var scope = factory.Services.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<AttemptService>();
 
-        Assert.ThrowsAsync<OperationCanceledException>(async () => await service.Execute(
-            DemoStore.Ana, DemoStore.DraftAttempt, new("must not persist", 1), "cancelled-service", cancellation.Token));
+        var result = await service.Execute(DemoStore.Ana, DemoStore.DraftAttempt,
+            new("must not persist", 1), "cancelled-service", cancellation.Token);
+        Assert.That(result, Is.EqualTo(new OperationResult(404)));
         Assert.That(factory.Services.GetRequiredService<DemoStore>().FindAttempt(DemoStore.DraftAttempt).Value!.Version,
             Is.EqualTo(1));
     }

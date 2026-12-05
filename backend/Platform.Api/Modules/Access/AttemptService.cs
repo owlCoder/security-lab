@@ -1,3 +1,4 @@
+using FluentResults;
 using Platform.Access.Contracts;
 using Platform.Access.Domain.Constants;
 using Platform.Access.Domain.Enums;
@@ -46,31 +47,37 @@ public sealed class AttemptService(IAccountReader accounts, IAttemptStore store,
             var isReview = request.Action == AccessActions.AttemptReadCourse.Id;
             if (isReview && update is not null) return await Finish(404, "ACCESS_DENIED");
 
-            AttemptSnapshot? approved = null;
-            bool allowed;
-            try
+            async ValueTask<(AccessDecision? Decision, AttemptSnapshot? Approved)> DecideAsync()
             {
                 if (isReview)
-                {
-                    approved = reviewAuthorization is null
-                        ? null
-                        : await reviewAuthorization.AuthorizeAsync(decisions, request, ct);
-                    allowed = approved is not null;
-                }
-                else
-                {
-                    allowed = (await decisions.DecideAsync(request, ct)).Outcome == AccessOutcome.Allow;
-                }
-            }
-            catch (Exception)
-            {
-                // A host-provided decision can fail by throwing across the authorization boundary.
-                ct.ThrowIfCancellationRequested();
-                return await Finish(404, "AUTHORIZATION_UNAVAILABLE");
+                    return reviewAuthorization is not null
+                        ? await reviewAuthorization.AuthorizeAsync(decisions, request, ct)
+                        : (null, null);
+                return (await decisions.DecideAsync(request, ct), null);
             }
 
-            ct.ThrowIfCancellationRequested();
-            if (!allowed) return await Finish(404, "ACCESS_DENIED");
+            if (isReview && reviewAuthorization is null) return await Finish(404, "ACCESS_DENIED");
+            if (ct.IsCancellationRequested) return await Finish(404, "REQUEST_CANCELLED");
+
+            var authorization = await Result.Try<(AccessDecision? Decision, AttemptSnapshot? Approved)>(
+                DecideAsync, fault =>
+                {
+                    if (!ct.IsCancellationRequested)
+                        logger.LogWarning("ACC-04 central authorization failed. FailureType: {FailureType}. CorrelationId: {CorrelationId}",
+                            fault.GetType().Name, correlation);
+                    return new Error("Central authorization unavailable.");
+                });
+
+            if (ct.IsCancellationRequested) return await Finish(404, "REQUEST_CANCELLED");
+            if (authorization.IsFailed || authorization.ValueOrDefault.Decision is not { } decision)
+                return await Finish(404, "DECISION_UNAVAILABLE");
+            if (decision.DenialReason == AccessDenialReason.PolicyError)
+                return await Finish(404, "DECISION_UNAVAILABLE");
+            if (decision.Outcome != AccessOutcome.Allow)
+                return await Finish(404, "ACCESS_DENIED");
+
+            var approved = authorization.ValueOrDefault.Approved;
+            if (isReview && approved is null) return await Finish(404, "AUTHORIZATION_SNAPSHOT_CHANGED");
             if (approved is not null)
             {
                 if (approved != a || approved.State != AttemptState.AwaitingManualReview)
