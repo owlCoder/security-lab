@@ -2,80 +2,72 @@
 
 Ovaj fajl prikazuje ceo tok LAB-02: model i validaciju metapodataka, perzistenciju, nastavničku formu, API metapodataka, katalog i njegov korisnički interfejs. Ne zamenjuje lični opis Osobe 6 u [LAB-02-frontend.md](LAB-02-frontend.md) i ne obuhvata LAB-06, koji ima zaseban dokument.
 
-**Osnova za status:** `main` u trenutku pregleda (`13dae720`). Puna linija označava kod prisutan u `main`; isprekidana linija označava rad na grani/PR-u ili integraciju koja još nije potvrđena u tom `main`.
+**Osnova za pregled:** lokalna grana `fix/team20-demo-readiness`, osnova `origin/main` `1b806eed`, 5. 12. 2026. Ovo opisuje pregledani kod; ne tvrdi da su lokalne dopune već spojene na main. LAB-05 i LAB-04 su zavisnosti drugih timova.
 
 ## Dijagram arhitekture
 
 ```mermaid
 flowchart LR
-  subgraph CLIENT["React / TypeScript — nepouzdana zona"]
-    TEACHER[Nastavnik]
-    STUDENT[Student]
-    FORM[TeacherMetadataForm<br/>Osoba 6: unos i izmena]
-    CATALOG_UI[LabSearch / prikaz kataloga<br/>Osoba 7: kartice i filteri]
-    FORM_CLIENT[api/labs.ts + api/labMetadata.ts]
-    CATALOG_CLIENT[api/labs.ts: pretraga i filteri]
-    TEACHER --> FORM --> FORM_CLIENT
-    STUDENT --> CATALOG_UI --> CATALOG_CLIENT
+  subgraph CLIENT["Pregledač — nepouzdana zona"]
+    FORM["TeacherMetadataForm — Osoba 6"]
+    CATALOG["LabCatalog + LabCard — Osoba 7"]
+    EDITOR["PrerequisitesEditor — Osoba 10"]
+    DETAIL["StudentPrerequisites — Osoba 10"]
   end
-
-  subgraph API["Platform.Api — serverska zona"]
-    ACCESS[Identitet, autorizacija<br/>i provera prava]
-    LAB01[LAB-01 Laboratories API<br/>POST title + courseId<br/>PATCH naziv]
-    META_API[LAB-02 Metadata API<br/>POST/GET/PATCH metapodataka<br/>GET je zaštićen nacrt]
-    CATALOG_API[LAB-05 katalog / detalji<br/>CatalogVisibilityPolicy]
-    SEARCH_API[LAB-05 pretraga i filteri<br/>/api/laboratories/search<br/>/search/filters — grana]
-    VISIBILITY[Provera vidljivosti svake laboratorije]
-    LAB01_REPO[ILaboratoryRepository]
-    INMEM[InMemoryLaboratoryRepository<br/>registrovan u main]
-    PG_REPO[PostgresLaboratoryRepository<br/>adapter postoji; nije podrazumevani]
-    ACCESS --> LAB01
-    LAB01 --> LAB01_REPO --> INMEM
-    LAB01_REPO -.-> PG_REPO
-    ACCESS -.-> META_API
-    ACCESS -.-> CATALOG_API
-    ACCESS -.-> SEARCH_API
-    CATALOG_API -.-> VISIBILITY
-    SEARCH_API -.-> VISIBILITY
+  subgraph API["Platform.Api — granica poverenja"]
+    GUARD["Sesija, aktivnost naloga, centralni Access; CSRF za izmene"]
+    META["LaboratoryMetadataEndpoints — Osoba 4"]
+    CAT["CatalogEndpoints + CatalogService — Osoba 5"]
+    VALID["LaboratoryMetadata.Create + validator — Osobe 1/3"]
+    META_REPO["ILaboratoryMetadataRepository"]
+    META_STORE["ILaboratoryMetadataStore"]
+    LABS["ILaboratoryRepository — postojeći LAB-01 identitet"]
+    VIS["ILabPublicContentReader + ICourseMembership; politika vidljivosti"]
+    PRE["PrerequisitesController — Osoba 1"]
+    ACCESS["LabAccessController + PrerequisiteAccessService — Osoba 9"]
+    PR_REPO["IPrerequisiteRepository — Osoba 8"]
+    DONE["ICompletedLaboratories: NoCompletedLaboratories — privremeno"]
   end
-
-  subgraph DOMAIN["LAB-02 domen i ugovori"]
-    MODEL[LaboratoryMetadata<br/>ID reference na LAB-01, cilj,<br/>težina, tip, oznake — main]
-    VALIDATOR[LaboratoryMetadataValidator<br/>serverska validacija — main]
-    API_REPO[ILaboratoryMetadataRepository<br/>InMemory u Development; persistent adapter kad je konfigurisan]
-    STORE_CONTRACT[ILaboratoryMetadataStore<br/>ugovor perzistencije — main]
-    META_API -.-> VALIDATOR --> MODEL
-    META_API -.-> API_REPO
-    API_REPO -->|PersistentMetadataRepository adapter| STORE_CONTRACT
+  FORM -->|"metadata GET/POST/PATCH; LAB-01 naziv"| GUARD
+  CATALOG -->|"GET /api/catalog/ i /access"| GUARD
+  EDITOR -->|"katalog naziva; isti POST/DELETE preduslova po ID-ju"| GUARD
+  DETAIL -->|"GET /access; dozvoljeni nazivi kataloga"| GUARD
+  GUARD --> META
+  GUARD --> CAT
+  GUARD --> PRE
+  GUARD --> ACCESS
+  META --> VALID
+  META --> META_REPO
+  META --> LABS
+  CAT --> META_STORE
+  CAT --> LABS
+  CAT --> VIS
+  PRE --> PR_REPO
+  ACCESS --> VIS
+  ACCESS --> PR_REPO
+  ACCESS --> DONE
+  subgraph STORAGE["Skladište — izbor konfiguracijom"]
+    PG["PostgresLaboratoryStore; transakcija i advisory lock za preduslove"]
+    DB[("PostgreSQL authoring: laboratories, lab_prerequisites, lab_revisions")]
+    MEM["Development bez Authoring: memorijski repozitorijumi"]
   end
-
-  subgraph PERSISTENCE["LAB-02 perzistencija"]
-    LAB_STORE[ILaboratoryStore]
-    PGSTORE[PostgresLaboratoryStore<br/>čita i upisuje metapodatke — main]
-    DB[(authoring.laboratories<br/>title/status + cilj/težina/tip/oznake)]
-    STORE_CONTRACT --> PGSTORE
-    LAB_STORE --> PGSTORE
-    PGSTORE --> DB
-    PG_REPO --> LAB_STORE
-  end
-
-  FORM_CLIENT -->|GET kursevi; POST title + courseId; PATCH naziv| ACCESS
-  FORM_CLIENT -->|POST/GET/PATCH metapodataka nacrta| ACCESS
-  CATALOG_CLIENT -.->|pretraga i filteri| ACCESS
-  CATALOG_CLIENT -.->|detalji laboratorije| ACCESS
-  DB -.->|zapisi za proveru| VISIBILITY
-  VISIBILITY -.->|samo dozvoljeni zapisi| CATALOG_CLIENT
-  META_API -.->|greške polja / uspeh| FORM_CLIENT
-  CATALOG_API -.->|samo vidljivi detalji| CATALOG_CLIENT
-  META_API -.->|nacrt za nastavnika ili 404| FORM_CLIENT
-  SEARCH_API -.->|kartice i opcije filtera| CATALOG_CLIENT
+  META_REPO -->|"PersistentMetadataRepository"| PG
+  META_STORE --> PG
+  LABS -->|"PostgresLaboratoryRepository"| PG
+  PR_REPO -->|"LabPrerequisiteStoreAdapter"| PG
+  PG --> DB
+  META_REPO --> MEM
+  META_STORE -->|"MetadataCatalogStore — isti metadata repozitorijum"| MEM
+  LABS --> MEM
+  PR_REPO --> MEM
+  ASN["Tim 15: pokretanje pokušaja i završeci"] -. "integracije nisu povezane" .-> ACCESS
 ```
 
-**Napomena o ugovorima:** `LaboratoryMetadata` ne poseduje naziv niti novi ID. Naziv i identitet laboratorije pripadaju LAB-01; LAB-02 metapodaci koriste postojeći `LaboratoryId`. `PersistentMetadataRepository` povezuje API ugovor `ILaboratoryMetadataRepository` sa perzistencionim ugovorom `ILaboratoryMetadataStore`; `MetadataCatalogStore` izlaže metapodatke katalogu. U lokalnom Development režimu koristi se memorijsko skladište, a PostgreSQL putanja zavisi od konfiguracije konekcije.
+Uspešni odgovori i greške vraćaju se kroz odgovarajući endpoint. `LaboratoryStorageOperation` prevodi prepoznate greške baze u kontrolisan neuspeh; ne menja autorizaciju. Izbor naziva koristi postojeći autorizovani katalog i serveru šalje ID, bez nove politike pretrage ili vidljivosti. Status LAB-01 zapisa nije sam po sebi objava javnog sadržaja u LAB-04/REV.
 
 ## Dijagram toka podataka (DFD)
 
-DFD je ažuriran za KT2, Osoba 5, prema kodu posle usklađivanja sa `origin/main` (`4211d167`). Prethodni dijagram arhitekture iznad ostaje zaseban, stariji pregled; njegove oznake statusa ne određuju status ovog DFD-a. Prikazani su postojeći tokovi; konkretno skladište bira konfiguracija, a ne korisnik. Pretraga, vidljivost i preduslovi pripadaju drugim delovima sistema i ovde se samo koriste.
+DFD je proveren prema osnovi `1b806eed` i lokalnoj dopuni izbora preduslova. LAB-02 DFD pripada Osobi 5; LAB-06 ima zaseban tok u `LAB-06-prerequisites.md`. Stvarni završeci i pokretanje pokušaja nisu proglašeni povezanim.
 
 ```mermaid
 flowchart LR

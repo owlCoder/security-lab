@@ -43,7 +43,7 @@ Pokretanje:
 3. **Trajno čuvanje zavisi od baze.** Bez podešenih connection string-ova (npr. `ConnectionStrings:Authoring`) podaci su u memoriji i nestaju posle restarta. Za demonstraciju je potreban Docker sa PostgreSQL bazom prema README uputstvu.
 4. **Jedan zahtev za stanje po laboratoriji.** Katalog za svaku laboratoriju posebno poziva `/access`. Za mali broj laboratorija je to u redu; za veliki bi trebalo zajedničko stanje u jednom odgovoru.
 5. **Privremeni podaci samo u mock režimu.** `fakeCatalog.ts` se koristi samo uz `npm run dev:mock`. Obični `npm run dev` i produkcija uvek koriste pravi server.
-6. **Nastavnički ekran za preduslove (Osoba 10)** traži ručni unos ID-ja laboratorije i prikazuje ID-jeve umesto naziva.
+6. **Nastavnički ekran za preduslove (Osoba 10)** u lokalnoj dopuni nudi nazive iz postojećeg autorizovanog kataloga; serveru šalje isti ID. Izbor ne nudi tekuću laboratoriju ni već dodate preduslove. Ručni ID ostaje dostupan ako katalog ne može da se učita ili nema odgovarajuće stavke. Nedostupan naziv ne proširuje prava pristupa.
 
 ## Demonstracija (Osoba 7)
 

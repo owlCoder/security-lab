@@ -4,6 +4,8 @@ import {
   getPrerequisites,
   addPrerequisite,
   removePrerequisite,
+  getPrerequisiteOptions,
+  type PrerequisiteOption,
 } from '../../api/prerequisites'
 
 interface PrerequisitesEditorProps {
@@ -19,6 +21,27 @@ export default function PrerequisitesEditor({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [options, setOptions] = useState<PrerequisiteOption[]>([])
+  const [optionsError, setOptionsError] = useState('')
+  const [optionsLoading, setOptionsLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    setOptionsLoading(true)
+    setOptions([])
+    setOptionsError('')
+    setNewPrerequisiteId('')
+    getPrerequisiteOptions().then(result => {
+      if (!active) return
+      if (result.ok) setOptions(result.data)
+      else setOptionsError('Nazivi laboratorija trenutno nisu dostupni. Preduslov možete uneti preko ID-ja.')
+      setOptionsLoading(false)
+    })
+    return () => { active = false }
+  }, [laboratoryId])
+
+  const available = options.filter(option => option.id !== laboratoryId && !prerequisites.includes(option.id))
+  const titles = new Map(options.map(option => [option.id, option.title]))
 
   useEffect(() => {
     let active = true
@@ -119,7 +142,8 @@ export default function PrerequisitesEditor({
           <ul>
             {prerequisites.map(id => (
               <li key={id}>
-                <span>{id}</span>{' '}
+                <span>{titles.get(id) ?? 'Laboratorija (naziv nije dostupan)'}</span>{' '}
+                <small>ID: {id}</small>{' '}
                 <button
                   type="button"
                   disabled={saving}
@@ -134,6 +158,17 @@ export default function PrerequisitesEditor({
       )}
 
       <h3>Dodavanje preduslova</h3>
+
+      <label htmlFor="prerequisite-choice">Izaberite laboratoriju po nazivu</label>
+      <select id="prerequisite-choice" value={available.some(option => option.id === newPrerequisiteId) ? newPrerequisiteId : ''}
+        disabled={saving || loading || optionsLoading || available.length === 0}
+        onChange={event => setNewPrerequisiteId(event.target.value)}>
+        <option value="">{optionsLoading ? 'Učitavanje laboratorija...' : 'Izaberite laboratoriju'}</option>
+        {available.map(option => <option key={option.id} value={option.id}>{option.title} — {option.id}</option>)}
+      </select>
+      {optionsError && <p role="status">{optionsError}</p>}
+      {!optionsLoading && !optionsError && available.length === 0 &&
+        <p>Nema dodatnih laboratorija u dostupnom katalogu. Po potrebi unesite ID.</p>}
 
       <label htmlFor="new-prerequisite">
         ID laboratorije koja je preduslov
