@@ -6,6 +6,7 @@ using Platform.AssignmentPrerequisites.Contracts;
 using Platform.Assignments.Contracts;
 using Platform.LabVisibility.Contracts;
 using Platform.LabVisibility.Infrastructure.Membership;
+using Platform.Assignments.Application;
 
 namespace Platform.Api.Modules.MyAssignments;
 
@@ -25,7 +26,15 @@ public static class MyAssignmentsModule
     {
         if (environment.IsDevelopment())
         {
-            services.AddScoped<IMyAssignmentsService, MyAssignmentsService>();
+            // IDeadlineExtensionStore (tim 15) se namerno ne prosleđuje: tim 15 trenutno registruje
+            // UnavailableDeadlineExtensionStore, koji baca izuzetak, a mi izuzetke ne hvatamo.
+            // Uključiti kad tim 15 da pravu ili razvojnu implementaciju; do tada se koristi opšti rok.
+            services.AddScoped<IMyAssignmentsService>(sp => new MyAssignmentsService(
+                sp.GetRequiredService<IStudentCourseReader>(),
+                sp.GetRequiredService<IAssignmentRepository>(),
+                sp.GetService<TimeProvider>(),
+                deadlines: null,
+                visibility: sp.GetService<VisibleAssignmentsService>()));
             services.AddScoped<IAssignmentLockService, AssignmentLockService>();
 
             services.AddSingleton<IStudentCourseReader, DevelopmentStudentCourseReader>();
