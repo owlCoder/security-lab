@@ -2,7 +2,7 @@
 
 **Tim:** 14. **Pregled implementacije:** `main` osnova `e56aafce`, 5. decembar 2026. **Dopuna:** Visnja Maksimovic, LAB-01 domen, audit i zajednicki pregled. **Dopuna LAB-07 backend:** Lana Gojkovic, osnova `8998b9fe`, 5. decembar 2026 (PostgreSQL prevodi, audit prevoda, seed).
 
-**Clanovi tima i delovi:** Predrag Radovanovic (LAB-01 API), Visnja Maksimovic (LAB-01 domen i audit), Gordana Petrovic (LAB-01 skladiste), Natasa (LAB-01 prava prijava), Marija Krsmanovic (LAB-07 frontend i pristupacnost), Lana Gojkovic (LAB-07 backend, lokalizacija).
+**Clanovi tima i delovi:** Predrag Radovanovic (LAB-01 API), Visnja Maksimovic / PR 107/2021 (LAB-01 domen i audit), Gordana Petrovic (LAB-01 skladiste), Natasa Sojic (LAB-01 prava prijava), Marija Krsmanovic (LAB-07 frontend i pristupacnost), Lana Gojkovic (LAB-07 backend, lokalizacija).
 
 Dokument povezuje implementirane delove i navodi preostale integracije. Prijava, LAB-07 backend, frontend i skladiste imaju zasebne autorske odeljke. Rezultati testova imaju svoj datum i obuhvat; raniji rezultat ne predstavlja novu proveru cele aplikacije na gore navedenoj osnovi. Preostali uslovi za demonstraciju navedeni su u odeljku "Zavrsna demonstracija i otvorene integracije".
 
