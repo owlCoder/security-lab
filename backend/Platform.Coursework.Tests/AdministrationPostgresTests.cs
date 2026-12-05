@@ -2,9 +2,11 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using Npgsql;
 using NUnit.Framework;
 using Platform.Access.Composition;
+using Platform.Access.Application.Options;
 using Platform.Access.Contracts;
 using Platform.Access.Domain.Enums;
 using Platform.Access.Domain.Models;
@@ -105,7 +107,7 @@ public sealed class AdministrationPostgresTests
     public async Task StorageQueryFailureIsDistinguishableFromNormalPolicyDecisions()
     {
         var diagnostic = new PolicyWarnings();
-        var policy = new PersistentAdministrationPolicy(new(connectionString), accounts, diagnostic);
+        var policy = new PersistentAdministrationPolicy(new(connectionString), accounts, diagnostic.Logger);
         AccessRequest Request(Guid actor, string correlation) => new(new(actor.ToString("D"), AccountState.Active),
             AdministrationPolicy.Read, new("course", DemoStore.Course.ToString("D")), correlation);
         Assert.That(await policy.EvaluateAsync(Request(DemoStore.Admin, "allowed")), Is.True);
@@ -115,21 +117,57 @@ public sealed class AdministrationPostgresTests
         // This database is private to this test; open succeeds but the authority query fails.
         await Sql("ALTER TABLE coursework_admin.grants RENAME TO unavailable_grants");
         Assert.That(await policy.EvaluateAsync(Request(DemoStore.Admin, "sql-down")), Is.False);
-        Assert.That(diagnostic.Correlations, Is.EqualTo(new[] { "sql-down" }));
+        Assert.That(diagnostic.Warnings, Is.EqualTo(new[] { ("sql-down", "Query") }));
     }
 
-    private sealed class PolicyWarnings : ILogger<PersistentAdministrationPolicy>
+    [Test]
+    public async Task CentralPolicyDeadlineDuringLockedGrantLookupDeniesAndLogsExactlyOnce()
     {
-        public List<string> Correlations { get; } = [];
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel level) => level == LogLevel.Warning;
-        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception,
-            Func<TState, Exception?, string> formatter)
+        var applicationName = "adm08-locked-" + Guid.NewGuid().ToString("N");
+        var isolatedConnection = new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = applicationName }.ConnectionString;
+        var diagnostic = new PolicyWarnings();
+        var testServices = new ServiceCollection();
+        testServices.AddLogging();
+        testServices.AddSingleton<ILogger<PersistentAdministrationPolicy>>(diagnostic.Logger);
+        testServices.AddSingleton<IAccountReader>(accounts);
+        testServices.AddSingleton(new AdministrationDatabase(isolatedConnection));
+        testServices.AddAccessAction<PersistentAdministrationPolicy>(new(AdministrationPolicy.Read, ActionScope.Course, "course", true));
+        testServices.AddAccessControl();
+        testServices.AddSingleton(Microsoft.Extensions.Options.Options.Create(
+            new AccessDecisionOptions { PolicyTimeout = TimeSpan.FromSeconds(3) }));
+        await using var engineProvider = testServices.BuildServiceProvider();
+
+        await using var blocker = new NpgsqlConnection(connectionString);
+        await blocker.OpenAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        await using var takeLock = new NpgsqlCommand("LOCK TABLE coursework_admin.grants IN ACCESS EXCLUSIVE MODE", blocker, transaction);
+        await takeLock.ExecuteNonQueryAsync();
+
+        var request = new AccessRequest(new(DemoStore.Admin.ToString("D"), AccountState.Active),
+            AdministrationPolicy.Read, new("course", DemoStore.Course.ToString("D")), "adm08-grant-query-timeout");
+        var decision = engineProvider.GetRequiredService<IAccessDecision>().DecideAsync(request).AsTask();
+        var observedWaitingQuery = false;
+        while (!decision.IsCompleted)
         {
-            if (IsEnabled(level) && state is IEnumerable<KeyValuePair<string, object?>> fields &&
-                fields.FirstOrDefault(field => field.Key == "CorrelationId").Value is string id)
-                Correlations.Add(id);
+            observedWaitingQuery = (bool)(await Sql("""
+                SELECT EXISTS (
+                    SELECT FROM pg_stat_activity WHERE application_name=@application AND wait_event_type='Lock'
+                    AND query LIKE '%coursework_admin.grants%'
+                )
+                """, ("application", applicationName)))!;
+            if (observedWaitingQuery) break;
+            await Task.Delay(25);
         }
+
+        Assert.That(observedWaitingQuery, Is.True, "The real connection must wait on the locked grants table.");
+        var denied = await decision.WaitAsync(TimeSpan.FromSeconds(7));
+        Assert.That(denied.Outcome, Is.EqualTo(AccessOutcome.Deny));
+        Assert.That(denied.DenialReason, Is.EqualTo(AccessDenialReason.PolicyError));
+        // Access may return before its policy-cancellation callback is scheduled.
+        for (var n = 0; n < 100 && !diagnostic.Warnings.Any(); n++) await Task.Delay(20);
+        Assert.That(diagnostic.Warnings, Is.EqualTo(new[] { (request.CorrelationId, "Cancelled") }));
+        await transaction.RollbackAsync();
+        Assert.That(await Sql("SELECT count(*) FROM coursework_admin.outbox"), Is.EqualTo(0L));
     }
 
     private async Task<GrantView> Delegate(string[]? caps = null)
@@ -397,4 +435,32 @@ public sealed class AdministrationPostgresTests
         public ValueTask<AccessDecision> DecideAsync(AccessRequest request, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(AccessDecision.Deny(AccessDenialReason.PolicyDenied, request.CorrelationId));
     }
+}
+
+// This fixture does not use the PostgreSQL setup: invalid configuration fails before connecting.
+[TestFixture]
+public sealed class AdministrationPolicyConnectionTests
+{
+    [Test]
+    public async Task InvalidConnectionStringDeniesAndLogsCorrelation()
+    {
+        const string correlationId = "adm08-session-open-failure";
+        var diagnostic = new PolicyWarnings();
+        var policy = new PersistentAdministrationPolicy(new("not a connection string"),
+            new DemoStore(NullLogger<DemoStore>.Instance), diagnostic.Logger);
+        var request = new AccessRequest(new(DemoStore.Admin.ToString("D"), AccountState.Active),
+            AdministrationPolicy.Read, new("course", DemoStore.Course.ToString("D")), correlationId);
+
+        Assert.That(await policy.EvaluateAsync(request), Is.False);
+        Assert.That(diagnostic.Warnings, Is.EqualTo(new[] { (correlationId, "Open") }));
+    }
+}
+
+file sealed class PolicyWarnings
+{
+    public FakeLogger<PersistentAdministrationPolicy> Logger { get; } = new();
+    public IEnumerable<(string? Correlation, string? Phase)> Warnings => Logger.Collector.GetSnapshot()
+        .Where(entry => entry.Level == LogLevel.Warning && entry.GetStructuredStateValue("StorePhase") is not null)
+        .Select(entry => (entry.GetStructuredStateValue("CorrelationId"), entry.GetStructuredStateValue("StorePhase")));
+    public string?[] Correlations => Warnings.Select(entry => entry.Correlation).ToArray();
 }
