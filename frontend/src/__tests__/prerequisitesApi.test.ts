@@ -7,7 +7,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { setFetcher } from '../api/http'
-import { getLabTitle, getUnlockStatus, getPrerequisites, addPrerequisite } from '../api/prerequisites'
+import { getLabTitle, getUnlockStatus, getPrerequisites, addPrerequisite, getPrerequisiteOptions } from '../api/prerequisites'
 
 afterEach(() => {
   setFetcher((input, init) => fetch(input, init))
@@ -19,6 +19,30 @@ function json(status: number, body: unknown): Response {
     headers: { 'Content-Type': 'application/json' },
   })
 }
+
+describe('getPrerequisiteOptions', () => {
+  it('uzima nazive samo iz autorizovanog kataloga', async () => {
+    const calls: string[] = []
+    setFetcher(async path => {
+      calls.push(path)
+      return json(200, [{ id: 'lab-a', title: 'Osnove', objective: 'Cilj' }])
+    })
+    expect(await getPrerequisiteOptions()).toEqual({ ok: true, data: [{ id: 'lab-a', title: 'Osnove' }] })
+    expect(calls).toEqual(['/api/catalog/'])
+  })
+  it.each([null, {}, [{ id: 'lab-a', title: {} }], [{ id: '', title: 'A' }],
+    [{ id: 'a', title: 'A' }, { id: 'a', title: 'B' }]])('odbija neispravnu listu izbora: %j', async payload => {
+    setFetcher(async () => json(200, payload))
+    const result = await getPrerequisiteOptions()
+    expect(result.ok).toBe(false)
+  })
+  it('odbijanje pristupa ne pretvara u uspešnu praznu listu', async () => {
+    setFetcher(async () => json(403, {}))
+    const result = await getPrerequisiteOptions()
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.status).toBe(403)
+  })
+})
 
 describe('getUnlockStatus', () => {
   it.each([

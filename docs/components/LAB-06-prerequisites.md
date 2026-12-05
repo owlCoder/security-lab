@@ -28,16 +28,17 @@
 
 ```mermaid
 flowchart LR
-  ASN[ASN-04 attempt start, team 15] -. integration pending .-> ACCESS[PrerequisiteAccessService]
-  API[Platform.Api controllers] --> ACCESS
-  API --> REPO[IPrerequisiteRepository]
+  UI["PrerequisitesEditor: naziv iz dozvoljenog kataloga; upis po ID-ju"] --> API["PrerequisitesController + sesija/Access/CSRF"]
+  STUDENT["LabCatalog / StudentPrerequisites"] --> CHECK["LabAccessController: nalog, kurs, objavljenost"]
+  CHECK --> ACCESS["PrerequisiteAccessService"]
+  API --> REPO["IPrerequisiteRepository"]
   ACCESS --> REPO
-  ACCESS --> DONE[ICompletedLaboratories]
-  DONE --> EMPTY[NoCompletedLaboratories, temporary fail-closed provider]
-  REPO --> ADAPTER[LabPrerequisiteStoreAdapter]
-  ADAPTER --> RULES[PrerequisiteRules]
-  ADAPTER --> STORE[ILabPrerequisiteStore]
-  STORE -->|transaction + advisory lock| DB[(PostgreSQL lab_prerequisites)]
+  ACCESS --> DONE["ICompletedLaboratories: NoCompletedLaboratories"]
+  REPO --> ADAPTER["LabPrerequisiteStoreAdapter"]
+  ADAPTER --> RULES["Provera duplikata i ciklusa"]
+  ADAPTER --> STORE["ILabPrerequisiteStore: provera + upis pod istim lock-om"]
+  STORE --> DB[("authoring.lab_prerequisites")]
+  ASN["Tim 15: pokretanje i stvarni završeci"] -. "čeka dogovor/integraciju" .-> ACCESS
 ```
 
 The API controllers expose the functionality, but the attempt-start integration is still a separate responsibility owned by Team 15.
@@ -63,22 +64,24 @@ The API controllers and routes are mapped in `Platform.Api`. The availability of
 
 ```mermaid
 flowchart LR
-  T[Teacher] -->|Add or remove prerequisite| API1[PrerequisitesController]
-  S[Student] -->|Request laboratory access| API2[LabAccessController]
-
-  subgraph Server[Server trust boundary]
-    API1 --> P1[Validate relation and check cycles]
-    P1 -->|Locked: read chain and write relation| D1[(lab_prerequisites)]
-
-    API2 --> P2[Check identity, membership and publication]
-    P2 --> P3[PrerequisiteAccessService]
-    P3 -->|Read prerequisites| D1
-    P3 -->|Read completed laboratories| D2[(Completion data provider)]
+  T["Nastavnik / nepouzdan klijent"] -->|"GET/POST/DELETE; session + CSRF za izmene"| GUARD
+  S["Student / nepouzdan klijent"] -->|"GET access sa sesijom"| GUARD
+  subgraph SERVER["Server — granica poverenja"]
+    GUARD["Sesija, aktivan nalog, centralna autorizacija"] --> EDIT["PrerequisitesController: lokalna provera prava i ulaza"]
+    EDIT --> LOCK["Adapter: transakcija + advisory lock; čitanje lanca i provera ciklusa"]
+    LOCK --> DB[("Preduslovi u PostgreSQL-u")]
+    GUARD --> VIS["LabAccessController: kurs i objavljenost"]
+    VIS --> CHECK["PrerequisiteAccessService"]
+    DB --> CHECK
+    EMPTY["Privremeni provider: nema potvrđenih završetaka"] --> CHECK
   end
-
-  P1 -->|Result or denial| T
-  P3 -->|Unlocked or missing prerequisites| S
+  EDIT -->|"201 / 204 ili odbijanje i kontrolisana greška"| T
+  CHECK -->|"otključano ili nedostajući ID-jevi; neuspeh 503"| S
 ```
+
+Izbor naziva čita postojeći autorizovani katalog i ne odlučuje o pravima.
+Nastavnik kursa dobija dozvolu pristupa bez studentske provere završetaka.
+Graf toka ne tvrdi da je ASN-04 pozvao servis; ta integracija ostaje otvorena.
 
 Everything sent by a client is untrusted. The prerequisite decision must be made on the server. Client-side checks must not be treated as an authorization or access-control mechanism.
 

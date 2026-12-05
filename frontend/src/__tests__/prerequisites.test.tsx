@@ -14,6 +14,7 @@ import {
   getPrerequisites,
   addPrerequisite,
   removePrerequisite,
+  getPrerequisiteOptions,
 } from '../api/prerequisites'
 
 // Simuliramo API kako testovi ne bi zavisili od servera.
@@ -21,6 +22,7 @@ vi.mock('../api/prerequisites', () => ({
   getPrerequisites: vi.fn(),
   addPrerequisite: vi.fn(),
   removePrerequisite: vi.fn(),
+  getPrerequisiteOptions: vi.fn(),
 }))
 
 const mockGet = vi.mocked(getPrerequisites)
@@ -33,10 +35,43 @@ const requiredId = 'lab-2'
 describe('LAB-06 - nastavnicki ekran za preduslove', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    vi.mocked(getPrerequisiteOptions).mockResolvedValue({ ok: true, data: [
+      { id: laboratoryId, title: 'Tekuća laboratorija' },
+      { id: requiredId, title: 'Osnove bezbednosti' },
+      { id: 'lab-3', title: 'Analiza logova' },
+    ] })
   })
 
   afterEach(() => {
     cleanup()
+  })
+
+  it('izbor po nazivu isključuje tekuću laboratoriju i postojeće preduslove, a šalje ID', async () => {
+    mockGet.mockResolvedValue({ ok: true, data: [requiredId] })
+    mockAdd.mockResolvedValue({ ok: true, data: { laboratoryId, requiredLaboratoryId: 'lab-3' } })
+    render(<PrerequisitesEditor laboratoryId={laboratoryId} />)
+    await screen.findByText('Osnove bezbednosti')
+    const choice = screen.getByLabelText('Izaberite laboratoriju po nazivu')
+    expect(screen.queryByRole('option', { name: /Tekuća laboratorija/ })).toBeNull()
+    expect(screen.queryByRole('option', { name: /Osnove bezbednosti/ })).toBeNull()
+    expect(await screen.findByRole('option', { name: /Analiza logova/ })).toBeTruthy()
+    fireEvent.change(choice, { target: { value: 'lab-3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Dodaj preduslov' }))
+    await waitFor(() => expect(mockAdd).toHaveBeenCalledWith(laboratoryId, 'lab-3'))
+  })
+
+  it('nedostupan katalog ne prekida postojeći unos preko ID-ja', async () => {
+    vi.mocked(getPrerequisiteOptions).mockResolvedValue({ ok: false, error: {
+      status: 503, code: 'unavailable', message: 'Nedostupno',
+    } })
+    mockGet.mockResolvedValue({ ok: true, data: [] })
+    mockAdd.mockResolvedValue({ ok: true, data: { laboratoryId, requiredLaboratoryId: requiredId } })
+    render(<PrerequisitesEditor laboratoryId={laboratoryId} />)
+    await screen.findByText(/Nazivi laboratorija trenutno nisu dostupni/)
+    await screen.findByText('Laboratorija nema definisane preduslove.')
+    fireEvent.change(screen.getByLabelText('ID laboratorije koja je preduslov'), { target: { value: requiredId } })
+    fireEvent.click(screen.getByRole('button', { name: 'Dodaj preduslov' }))
+    await waitFor(() => expect(mockAdd).toHaveBeenCalledWith(laboratoryId, requiredId))
   })
 
   // TEST 1: Lista prikazuje preduslove.
@@ -48,7 +83,7 @@ describe('LAB-06 - nastavnicki ekran za preduslove', () => {
 
     render(<PrerequisitesEditor laboratoryId={laboratoryId} />)
 
-    expect(await screen.findByText(requiredId)).toBeTruthy()
+    expect(await screen.findByText('Osnove bezbednosti')).toBeTruthy()
 
     expect(mockGet).toHaveBeenCalledWith(laboratoryId)
   })
@@ -98,7 +133,7 @@ describe('LAB-06 - nastavnicki ekran za preduslove', () => {
       )
     })
 
-    expect(await screen.findByText(requiredId)).toBeTruthy()
+    expect(await screen.findByText('Osnove bezbednosti')).toBeTruthy()
     expect(mockGet).toHaveBeenCalledTimes(2)
   })
 
@@ -109,11 +144,11 @@ describe('LAB-06 - nastavnicki ekran za preduslove', () => {
       message: 'Ovaj preduslov bi napravio ciklus u putu učenja.',
     } })
     render(<PrerequisitesEditor laboratoryId={laboratoryId} />)
-    await screen.findByText(requiredId)
+    await screen.findByText('Osnove bezbednosti')
     fireEvent.change(screen.getByLabelText('ID laboratorije koja je preduslov'), { target: { value: 'lab-3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Dodaj preduslov' }))
     expect((await screen.findByRole('alert')).textContent).toContain('napravio ciklus')
-    expect(screen.getByText(requiredId)).toBeTruthy()
+    expect(screen.getByText('Osnove bezbednosti')).toBeTruthy()
     expect(mockGet).toHaveBeenCalledTimes(1)
   })
 
