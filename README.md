@@ -320,6 +320,10 @@ In a second terminal, from the repository root:
 
 The script runs the LAB-03 tests and the live flow against `http://localhost:5080` and should end with `Provera: 17, uspesno: 17, neuspesno: 0` and `LAB-03 demo PASS`. If Windows PowerShell blocks the script, run `powershell -ExecutionPolicy Bypass -File scripts/lab03-demo.ps1`. Steps, expected statuses and where to find the audit records are in [docs/components/LAB-03-KT2-DEMO.md](docs/components/LAB-03-KT2-DEMO.md).
 
+## ASN-04 / ASN-06 storage demo
+
+The assignment storage uses `ConnectionStrings__Assignments` from `.env`. In Development, the API applies the `assignments` schema migration and creates an idempotent demo assignment. The optional seed script and focused PostgreSQL test command are documented in [docs/components/ASN-04-ASN-06-storage-stela.md](docs/components/ASN-04-ASN-06-storage-stela.md).
+
 ## Troubleshooting
 
 | Problem | What to do |

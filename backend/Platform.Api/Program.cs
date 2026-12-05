@@ -11,6 +11,7 @@ using Platform.Api.Security.IdentityAccess;
 using Platform.Api.Modules.Kt1;
 using Platform.Api.Modules.Assignments;
 using Platform.Api.Modules.Assignments.Commands;
+using Platform.Api.Modules.Assignments.Persistence;
 using Platform.Api.Modules.Competencies;
 using Platform.Api.Modules.Administration.Api;
 using Platform.Api.Modules.Access.Api;
@@ -167,6 +168,10 @@ builder.Services.AddAssignments(builder.Environment);
 // ASN-04 / ASN-06 (Team 15, member 5): start attempt and deadline extension commands, their audit adapter and
 // fail-closed defaults for ports owned by other members. After AddAssignments, before AddAccessControl().
 builder.Services.AddAssignmentCommands();
+// ASN-04 / ASN-06 (Team 15, member 1): persistent stores replace the fail-closed defaults only when
+// the dedicated connection is configured. Production never falls back to in-memory storage.
+var assignmentsConnectionString = builder.Configuration.GetConnectionString(AssignmentsDatabase.ConnectionStringName);
+builder.Services.AddAssignmentsPostgres(assignmentsConnectionString);
 builder.Services.AddRevisionSecurityPersistence(builder.Configuration.GetConnectionString("Laboratories"));
 
 builder.Services
@@ -444,6 +449,22 @@ app.MapAuthoringEndpoints();
 // Probni nalozi samo za lokalni razvoj
 if (app.Environment.IsDevelopment())
 {
+    if (!string.IsNullOrWhiteSpace(assignmentsConnectionString))
+    {
+        try
+        {
+            await AssignmentsDatabase.MigrateAsync(assignmentsConnectionString, app.Lifetime.ApplicationStopping);
+            await AssignmentsDatabase.SeedDevelopmentAsync(
+                assignmentsConnectionString,
+                app.Services.GetRequiredService<TimeProvider>(),
+                app.Lifetime.ApplicationStopping);
+        }
+        catch (Exception exception) when (!app.Lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            app.Logger.LogWarning(exception, "The Assignments schema was not migrated or seeded.");
+        }
+    }
+
     // AUT-04/AUT-07 demo kurs: nastavnici su 1111 (X-Test-User i testovi) i 4444 (teacher@example.com,
     // pravi nalog iz DevelopmentAccountSeeder za prijavu kroz frontend), 2222 je student, 3333 nije na kursu.
     var demoCourse = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
