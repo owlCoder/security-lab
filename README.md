@@ -64,7 +64,7 @@ docker compose ps
 
 The database listens on `127.0.0.1:5432` only. Stop it with `docker compose down` (add `-v` to also delete its data).
 
-Locally, the API applies the identity migrations and seeds the development accounts when it starts. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for configuration, migrations, and the database reset.
+Locally, the API applies the identity migrations and seeds the development accounts (admin@example.com, teacher@example.com, student@example.com and blocked@example.com, all with the password from `Seed__DevelopmentPassword` in `.env`) when it starts, so start the database first. Login also needs the Audit database role: create it once as in [step 3 of the LAB setup](#setup-first-run-on-an-empty-database). See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for configuration, migrations, and the database reset.
 
 ### 5. Reset the LabVisibility demo data (AUT-04/AUT-07)
 
