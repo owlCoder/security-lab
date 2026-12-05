@@ -11,11 +11,11 @@
 - Processes and user scenarios: student traži listu svojih zadataka. Servis vraća samo dodele sa kurseva na koje je student aktivno upisan, i samo polja koja student sme da vidi.
 - Contracts with other modules:
   - `IMyAssignmentsService` (nudimo): koristi ga API endpoint `GET /api/me/assignments` (Lazar, tim 16).
-  - `IStudentCourseReader` (tražimo): aktivni kursevi studenta, implementacija nad modulom za upise (tim 10, ACC-02).
+  - `IStudentCourseReader` (tražimo): aktivni kursevi studenta. U Developmentu `DevelopmentStudentCourseReader`; pravi adapter `MembershipStudentCourseReader` (Platform.Api) uzima kurseve od tima 21 (`ICourseService`) i proverava centralna članstva (`IMembershipReader`: Student + Active, bez arhiviranih kurseva), PR #560. Registraciju radi Lazar.
   - `IAssignmentRepository` (koristimo): dodele kurseva, modul `Platform.Assignments` (tim 15).
-  - `IDeadlineExtensionStore` (koristimo, opciono): individualni rok studenta, tim 15 (ASN-06). Implementacija još ne postoji; dok je nema, koristi se opšti rok.
+  - `IDeadlineExtensionStore` (koristimo, opciono): individualni rok studenta, tim 15 (ASN-06). Servis ga podržava i testira, ali ga aplikacija trenutno namerno ne prosleđuje, jer tim 15 registruje `UnavailableDeadlineExtensionStore`, koji baca izuzetak. Do prave implementacije koristi se opšti rok.
   - `VisibleAssignmentsService` (koristimo, opciono): dodele koje student sme da vidi s obzirom na grupe, tim 13 (ASN-05). Bez njega se grupne dodele ne prikazuju (fail closed).
-- Implementation status: modul `Platform.AssignmentOverview`, model `StudentAssignmentView`, oba ugovora, `MyAssignmentsService` i 4 NUnit testa su implementirani (PR #114). Endpoint `GET /api/me/assignments` (PR #132) i privremeni in-memory podaci za Development su implementirani. Ruta je zaštićena radnjom `assignment.list.visible` (ACC-05), servisi koriste result pattern (PR #454), a odbijeni zahtevi ostavljaju trag u logu i auditu. U sprintu 2 servis prikazuje samo `Active` dodele, uklanja duplikate (ASN-20), uzima u obzir individualni rok (ASN-06) i sklanja dodele tuđih grupa preko servisa tima 13 (ASN-05). Povezivanje sa pravim modulima tima 10 i 15 je planirano.
+- Implementation status: modul `Platform.AssignmentOverview`, model `StudentAssignmentView`, oba ugovora, `MyAssignmentsService` i 4 NUnit testa su implementirani (PR #114). Endpoint `GET /api/me/assignments` (PR #132) i privremeni in-memory podaci za Development su implementirani. Ruta je zaštićena radnjom `assignment.list.visible` (ACC-05), servisi koriste result pattern (PR #454), a odbijeni zahtevi ostavljaju trag u logu i auditu. U sprintu 2 servis prikazuje samo `Active` dodele, uklanja duplikate (ASN-20), uzima u obzir individualni rok (ASN-06) i sklanja dodele tuđih grupa preko servisa tima 13 (ASN-05). Adapter za upise nad timom 21 i centralnim članstvima je implementiran (PR #560); skladište rokova tima 15 se trenutno ne prosleđuje (vidi odluke).
 
 ## Component architecture
 
@@ -30,7 +30,7 @@ flowchart LR
   ID["IIdentityContext<br/>sesija, tim 1 (IDN-02)"]
   ACC["Kontrola pristupa<br/>assignment.list.visible (ACC-05)"]
   READER[["IStudentCourseReader"]]
-  MEM["Upisi na kurseve<br/>tim 10 (ACC-02)"]
+  MEM["MembershipStudentCourseReader<br/>tim 21 (ICourseService) + članstva (ACC-02)"]
   VIS["VisibleAssignmentsService<br/>grupe, tim 13 (ASN-05)"]
   REPO[["IAssignmentRepository"]]
   ASN["Dodele i rokovi<br/>tim 15 (ASN-04, ASN-06)"]
@@ -40,12 +40,12 @@ flowchart LR
   API -->|da li sme da pozove| ACC
   API -->|IMyAssignmentsService| SVC
   SVC -->|aktivni kursevi studenta| READER
-  READER -. adapter, planirano .-> MEM
+  READER -. adapter, registracija planirana .-> MEM
   SVC -->|dodele bez tuđih grupa| VIS
   VIS --> REPO
   SVC -->|bez tima 13: samo dodele za ceo kurs| REPO
   REPO -. trajno skladište, planirano .-> ASN
-  SVC -->|individualni rok studenta| DL
+  SVC -. individualni rok, isključeno dok tim 15 nema skladište .-> DL
   DL -. implementacija, planirano .-> ASN
   SVC -->|samo dozvoljena polja| VIEW
 ```
@@ -84,7 +84,7 @@ flowchart LR
   P4 -->|čita članstva| D5
   P4 -->|sakrivena dodela: access.denied| D4
   P4 -->|dodele koje student sme da vidi| P3
-  P3 -->|čita rok za studenta i dodelu| D6
+  P3 -. čita rok, isključeno dok tim 15 nema skladište .-> D6
   P3 -->|lista StudentAssignmentView| P1
   P2 -->|odbijeno: audit access.denied| D4
   P1 -->|JSON lista, 401 ili 503| S
@@ -137,7 +137,7 @@ Ručna provera: u `.env` moraju da postoje `ConnectionStrings__Identity`, `Seed_
 | Tuđi moduli | Ne čitamo tuđe baze, već koristimo ugovore (`IStudentCourseReader`, `IAssignmentRepository`). |
 | Polja u odgovoru | `StudentAssignmentView` ne sadrži interna pravila dodele (npr. `AllowStartAfterDeadline`). |
 | Odbrana u dubinu | Dodela sa kursa koji nije studentov odbacuje se čak i ako je repozitorijum vrati. |
-| ACC-17 (provera aktivnog upisa) | Ne radi nijedan tim. Aktivnost upisa (`Active` + `Student`) proverava adapter za `IStudentCourseReader`. |
+| ACC-17 (provera aktivnog upisa) | Ne radi nijedan tim. Pokriva ga adapter `MembershipStudentCourseReader`: samo članstvo Student + Active, bez arhiviranih kurseva. |
 | ASN-09 (otkazivanje) | Ne radi nijedan tim. Otkazana dodela = status `Archived`; servis prikazuje samo `Active` dodele. |
 | ASN-01, ASN-03, ASN-17 | Ne radi nijedan tim. Dodele dolaze iz test podataka; istek računa `Assignment.GetAvailability` (tim 15). |
 | Istekle dodele | Ostaju u listi sa statusom isteka (ASN-10), uz poštovanje individualnog roka (ASN-06): student sa produženjem vidi svoj rok i dodelu kao dostupnu. |
@@ -146,6 +146,7 @@ Ručna provera: u `.env` moraju da postoje `ConnectionStrings__Identity`, `Seed_
 | ID kursa | Kod tima 15 `string`, kod članstava `Guid`; usaglašavanje sa timovima 21 i 15. |
 | ASN-06 (individualni rok) | Rok dolazi iz `IDeadlineExtensionStore` tima 15, samo za studenta iz sesije. Prikazuje se kasniji od opšteg i individualnog roka. |
 | Izuzeci iz tuđih modula | U našem kodu nema `throw` ni `try/catch`. `AssignmentStorageUnavailableException` tima 15/13 se javlja samo van Developmenta, gde se umesto našeg servisa koristi `UnavailableMyAssignmentsService` (503). |
+| Nedostupno skladište rokova (tim 15) | `MyAssignmentsModule` registruje servis sa `deadlines: null`: lista radi sa opštim rokom, umesto da uvek vraća 503. Opšti rok je stroži od produženog, pa je to bezbedno; izuzeci se ne hvataju. Prosleđivanje se vraća kad tim 15 da pravo skladište. |
 
 ## Security requirements
 
@@ -172,10 +173,15 @@ Ručna provera: u `.env` moraju da postoje `ConnectionStrings__Identity`, `Seed_
 | Student koristi tuđe produženje roka | rok se traži za studenta iz sesije | `OtherStudentsExtension_DoesNotApply` |
 | Student vidi dodelu tuđe grupe | servis tima 13 sakriva dodelu i beleži je | `Groups_StudentSeesOwnGroup_NotOtherGroup` |
 | Provera grupa nije dostupna | grupne dodele se ne prikazuju (fail closed) | `Groups_WithoutVisibilityCheck_GroupAssignmentsAreHidden` |
+| Nastavnik dobija kurs kao student | adapter traži ulogu Student | `ActiveStudent_GetsOnlyCoursesWhereHeIsStudent` |
+| Ispisan ili suspendovan student vidi dodele | adapter traži status Active (ACC-17) | `InactiveMembership_IsNotCounted` |
+| Dodele arhiviranog kursa | adapter preskače arhivirane kurseve | `ArchivedCourse_IsNotCounted` |
+| Greška modula kurseva tima 21 | prazna lista (fail closed), bez izuzetka | `Team21Failure_GivesEmptyList` |
+| Neispravan ID studenta | prazna lista, modul kurseva se ne poziva | `InvalidStudentId_GivesEmptyList_WithoutCallingTeam21` |
 
 ## Evidence of work
 
-- Pull requests: #114 (servis), #132 i #137 (endpoint i podaci), #454 (result pattern, `correlationId`), #458 (prava sesija), #460 (trag odbijenih zahteva).
+- Pull requests: #114 (servis), #132 i #137 (endpoint i podaci), #454 (result pattern, `correlationId`), #458 (prava sesija), #460 (trag odbijenih zahteva), #529 (sprint 2: aktivne dodele, duplikati, individualni rok, grupe), #560 (adapter za upise).
 - Run instructions: `dotnet test backend/Platform.AssignmentOverview.Tests` i `dotnet test backend/Platform.MyAssignments.Tests`
 - Tests and results (04.12.2026, Release): `Platform.AssignmentOverview.Tests` 17/17 i `Platform.MyAssignments.Tests` 29/29 (sa PR #460; testovi sa pravom bazom traže Docker). Endpoint je ručno proveren na pokrenutom API-ju: bez prijave 401, kao `student@example.com` 200 sa četiri dodele (jedna zaključana), posle odjave 401.
-- Next steps: dogovor sa ASN-10 (Strahinja) o arhiviranim dodelama u listi; implementacija i registracija `IDeadlineExtensionStore` (tim 15); adapter `IStudentCourseReader` nad modulom tima 10; trajno skladište dodela (tim 15); usklađivanje razvojnih podataka sa proverom upisa i grupa tima 13.
+- Next steps: registracija `MembershipStudentCourseReader` umesto razvojnih podataka (Lazar); prosleđivanje `IDeadlineExtensionStore` kad tim 15 da pravu ili razvojnu implementaciju; trajno skladište dodela (tim 15).
