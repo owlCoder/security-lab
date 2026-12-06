@@ -52,11 +52,10 @@ Taken from the git history of `main`.
 
 | Student | PR | Change |
 | --- | --- | --- |
-| Igor Ivanović | #133 | Explicit assignment scope and group validation, with tests |
-| Igor Ivanović | #157 | Group check when starting an attempt |
-| Igor Ivanović | #121 | Documentation of scope and the start-attempt group check |
-| Đorđe Marković | #133 | `AssignmentGroupPolicy` |
-| Đorđe Marković | #157 | `IGroupMembership` and `InMemoryGroupMembership` |
+| Igor Ivanović | #121 | Explicit assignment scope and group validation in `Assignment`, group check in `StartAttemptService`, tests, documentation |
+| Igor Ivanović | this PR | Start-attempt section updated for the route (#482): diagrams, HTTP outcomes, tests, limitations |
+| Đorđe Marković | #133 | `AssignmentGroupPolicy`, `IGroupMembership` and `InMemoryGroupMembership` |
+| Đorđe Marković | #157 | Group membership changes on the ASN-05 branch |
 | Đorđe Marković | #268 | Removal of a membership, tests and documentation |
 | Đorđe Marković | #382 | Opening one assignment by ID (`AssignmentLookupService`), membership contract, tests and documentation |
 | Đorđe Marković | #478 | Documentation for opening by ID |
@@ -72,7 +71,7 @@ Taken from the git history of `main`.
 | Student | Statement |
 | --- | --- |
 | Đorđe Marković | I used Claude Code as help with writing code, tests, documentation and the demo script. I reviewed and tested the changes and I am responsible for explaining them. |
-| Igor Ivanović | To be filled in by the student. |
+| Igor Ivanović | I used Claude Code as help with reviewing and merging changes, writing tests and writing documentation. I reviewed and tested the changes and I am responsible for explaining them. |
 | Andrija Gradištanac | To be filled in by the student. |
 
 ## Start-attempt route (state on 6 December)
@@ -87,24 +86,29 @@ In the running application nobody can start an attempt yet: the registered `ISta
 
 ### Responsibilities and boundaries
 
-- Processes and user scenarios: a teacher creates an assignment for a whole course or for one group on the course. A student starts an attempt on an assignment. For a group assignment, only a member of that group may start it; a student of another group gets the same denial as any unauthorized caller, even when they know the assignment ID.
+- Processes and user scenarios: a teacher creates an assignment for a whole course or for one group on the course. A student starts an attempt on an assignment (`POST /api/assignments/{id}/attempts`). For a group assignment, only a member of that group may start it; a student of another group gets the same `403` as for an unknown or foreign assignment, even when they know the assignment ID.
 - What this part does:
   - `Assignment.Scope` (`Course` / `Group`) and `Assignment.GroupId`. The domain rejects a `Group` assignment without a `GroupId` (null, empty or whitespace), a `Course` assignment with a `GroupId`, and `Unspecified` or unknown scope values.
   - `StartAttemptService.StartAttemptAsync`: a group check (`IsInAssignmentGroupAsync`) using `IGroupMembership` and `AssignmentGroupPolicy`, after the course check and before availability and the attempt limit.
-- What this part does NOT do: it does not change `AssignmentGroupPolicy`, `IGroupMembership` or `InMemoryGroupMembership` (Đorđe), does not filter the list (Andrija), and does not register anything in DI or add an API route (the route was added later by ASN-04, see "Start-attempt route").
+- What this part does NOT do: it does not change `AssignmentGroupPolicy`, `IGroupMembership` or `InMemoryGroupMembership` (Đorđe), does not filter the list (Andrija), and does not own the HTTP route, its DI registration or its audit (Team 15, ASN-04).
 - Contracts with other modules:
-  - `IStartAttemptAuthorization`: must confirm an active student of the course. The running API registers `DenyAllStartAttemptAuthorization` until a real adapter exists.
-  - `IGroupMembership` and `AssignmentGroupPolicy` (ASN-05, Đorđe): used as they are.
-  - `IAssignmentRepository`, `IAttemptStore` (existing, Team 15): not changed.
-- Implementation status: implemented and covered by NUnit tests; registered and routed by ASN-04 (#482).
+  - `AssignmentAttemptsController` (Team 15, #482): the route. It takes the student from the server-side session and calls `StartAttemptService`.
+  - `IStartAttemptAuthorization` (Team 15): active student of the course. Registered as `DenyAllStartAttemptAuthorization` until the real adapter (#105) is merged.
+  - `IGroupMembership` and `AssignmentGroupPolicy` (ASN-05, Đorđe): used as they are. Outside Development, `IGroupMembership` is answered by ACC-06 (`AssignmentGroupMembershipAdapter`, Team 21); in Development by `InMemoryGroupMembership`.
+  - `IAssignmentRepository`, `IAttemptStore` (Team 15): not changed. `IAttemptStore` is `UnavailableAttemptStore` until a persistent store is provided.
+- Implementation status: implemented and covered by unit tests, an HTTP test on the route, and Team 21's integration test with the real ACC-06 membership. In the running API the route refuses every start while the temporary deny-all ports are registered (see Known limitations).
 
 ### Order of checks
 
-1. Load the assignment by ID; a missing one gives `Assignment not found.` (existing behaviour, unchanged).
+On the route (Team 15): CSRF → central Access middleware (`assignment.attempt.start`, `401` without a valid session) → `Idempotency-Key` (`400`) → `StartAttemptService`:
+
+1. Load the assignment by ID; a missing one gives `Assignment not found.`
 2. `IStartAttemptAuthorization.CanStartAsync`: active student of the stored `CourseId`, otherwise `Access denied.`
 3. Group check (ASN-05): for a `Group` assignment, `IGroupMembership.IsGroupMemberAsync(studentId, CourseId, GroupId)` with the values from the stored assignment, then `AssignmentGroupPolicy.DecideVisibility`. A denial gives the same `Access denied.` A `Course` assignment does not call the membership check.
 4. Availability (`Assignment is not available.`).
 5. Attempt limit and creation (`IAttemptStore.TryStartAsync`).
+
+The route maps steps 1 to 3 to the same `403 {"code":"access_denied"}`, so a missing assignment, a foreign course and another group cannot be told apart. Step 4 gives `409 assignment_unavailable`, step 5 `409 attempt_limit_reached` or `201` with the new attempt.
 
 The group check comes before availability, so a student of another group does not even learn whether the assignment has expired. An error in the membership check denies access (fail closed); cancellation is passed on.
 
@@ -112,7 +116,10 @@ The group check comes before availability, so a student of another group does no
 
 ```mermaid
 flowchart LR
-  API["Start attempt endpoint<br/>(ASN-04)"]
+  subgraph Api["Platform.Api"]
+    C["AssignmentAttemptsController<br/>POST /api/assignments/{id}/attempts<br/>(Team 15, #482)"]
+    AUD["IAssignmentAuditWriter<br/>(Team 15)"]
+  end
 
   subgraph Assignments["Platform.Assignments"]
     S["StartAttemptService<br/>StartAttemptAsync"]
@@ -125,21 +132,27 @@ flowchart LR
     AS[["IAttemptStore"]]
   end
 
-  ACC["Authorization adapter<br/>(active student of the course,<br/>deny all until provided)"]
+  DENY["DenyAllStartAttemptAuthorization<br/>(temporary; real adapter #105)"]
+  UNAV["UnavailableAttemptStore<br/>(temporary)"]
+  ACC6["AssignmentGroupMembershipAdapter<br/>(ACC-06, Team 21)"]
+  DEV["InMemoryGroupMembership<br/>(Development)"]
 
-  API -->|"assignmentId, studentId, requestId"| S
+  C -->|"assignmentId, studentId from session, Idempotency-Key"| S
+  C -->|"outcome"| AUD
   S --> REPO --> A
-  S -->|"1. course"| AU --> ACC
+  S -->|"1. course"| AU -.-> DENY
   S -->|"2. group"| G
   G -->|"Group scope only"| GM
+  GM -.-> ACC6
+  GM -.-> DEV
   G --> P
-  S -->|"3. availability, limit"| AS
+  S -->|"3. availability, limit"| AS -.-> UNAV
 
   classDef igor stroke:#2f6fb3,stroke-width:2px
   class G,A igor
 ```
 
-The blue outline marks this part. The list (Andrija) uses the same policy, so a guessed assignment ID cannot bypass list filtering.
+The blue outline marks this part. Dashed arrows are the registered implementations. The list and the direct open by ID (Andrija, Đorđe) use the same policy, so the list, opening and starting follow one rule.
 
 ### Data flow diagram: starting an attempt on a group assignment
 
@@ -147,8 +160,9 @@ The blue outline marks this part. The list (Andrija) uses the same policy, so a 
 flowchart LR
   ST(["Student"])
 
-  subgraph TB["Trust boundary: client → server"]
+  subgraph TB["Trust boundary: client → API (HTTP)"]
     direction LR
+    P0["P0 Session, CSRF, Idempotency-Key<br/>(Team 15 route)"]
     P1["P1 Load assignment<br/>by assignmentId"]
     P2["P2 Course check<br/>IStartAttemptAuthorization"]
     P3["P3 Group check (ASN-05)<br/>IGroupMembership + AssignmentGroupPolicy"]
@@ -158,39 +172,42 @@ flowchart LR
 
   D1[("D1 Assignments<br/>CourseId, Scope, GroupId")]
   D2[("D2 Course enrollment")]
-  D3[("D3 Group membership")]
+  D3[("D3 Group membership (ACC-06)")]
   D4[("D4 Attempts")]
+  D5[("D5 Audit")]
 
-  ST -->|"assignmentId, requestId"| P1
+  ST -->|"POST {id}/attempts, session cookie, Idempotency-Key"| P0
+  P0 -->|"401 / 400"| ST
+  P0 -->|"studentId from session, id"| P1
   P1 -->|"id"| D1
   D1 -->|"assignment or nothing"| P1
-  P1 -->|"Assignment not found"| ST
   P1 -->|"CourseId from D1"| P2
   P2 -->|"(studentId, CourseId)"| D2
-  P2 -->|"Access denied"| ST
   P2 -->|"active student"| P3
   P3 -->|"(studentId, CourseId, GroupId from D1)"| D3
   D3 -->|"yes / no"| P3
-  P3 -->|"Access denied (same as P2)"| ST
+  P1 & P2 & P3 -->|"same 403 access_denied"| ST
   P3 -->|"member, or course assignment"| P4
-  P4 -->|"Assignment is not available"| ST
+  P4 -->|"409 assignment_unavailable"| ST
   P4 --> P5
   P5 -->|"new attempt"| D4
-  P5 -->|"attemptId / Maximum number of attempts reached"| ST
+  P5 -->|"201 attemptId / 409 attempt_limit_reached"| ST
+  P0 & P1 & P5 -.->|"outcome, no group ID"| D5
 ```
 
-Assumptions at the boundary: `studentId` must come from the server session, never from the request (`AssignmentAttemptsController` takes it from the session). `CourseId` and `GroupId` always come from D1, never from the client; otherwise a student could send their own group and start another group's assignment (IDOR). D2 and D3 are fakes or in-memory implementations until the membership owners provide real adapters.
+Assumptions at the boundary: the route never reads the student from the body, query or headers; `studentId` is the session subject. `CourseId` and `GroupId` always come from D1, never from the client; otherwise a student could send their own group and start another group's assignment (IDOR). D3 comes from ACC-06 outside Development and from `InMemoryGroupMembership` in Development.
 
 ### Security requirements
 
 - Server-side access checks: course check, then group check, before anything about the assignment's state is revealed.
 - Deny by default: another group, no group, the same group ID on another course, a failed course check or a failed membership check all deny.
-- Sensitive data: the same `Access denied.` for every reason; the policy reason code is never returned to the client.
+- Sensitive data: the same `403 access_denied` for a missing assignment, a foreign course and another group; the policy reason code and the group ID are never returned to the client.
 - Input validation: the domain rejects invalid scope and `GroupId` combinations, so an inconsistent assignment cannot be created.
+- Fail closed: until the real ports are registered, the route refuses every start.
 
 ### Tests
 
-`backend/Platform.Tests/Assignments/StartAttemptServiceTests.cs` and `AssignmentTests.cs`.
+Unit tests: `backend/Platform.Tests/Assignments/StartAttemptServiceTests.cs` and `AssignmentTests.cs`.
 
 | Requirement ID | Precondition | Action | Expected | Evidence (test) |
 | --- | --- | --- | --- | --- |
@@ -204,19 +221,41 @@ Assumptions at the boundary: `studentId` must come from the server session, neve
 | ASN-05 | course assignment | start attempt | attempt created; membership not asked | `StartAttempt_CourseAssignment_DoesNotRequireGroupMembership` |
 | ASN-05 | — | create assignment with invalid scope / `GroupId` | `ArgumentException` | `Create_WithGroupScopeAndMissingGroupId_Throws`, `Create_WithCourseScopeAndNonNullGroupId_Throws`, `Create_WithInvalidScope_Throws` |
 
+Integration with the real ACC-06 membership (Team 21, `backend/Team21.Acc.Tests/Groups/AssignmentGroupIntegrationTests.cs`):
+
+| Requirement ID | Scenario | Evidence (test) |
+| --- | --- | --- |
+| ASN-05 | a group A student sees and starts the group A assignment | `GroupAStudent_SeesAndStartsGroupAAssignment` |
+| ASN-05, SEC-01 | a group B student can neither see nor start it | `GroupBStudent_CannotSeeOrStartGroupAAssignment` |
+| ASN-05 | a removed membership revokes visibility and start at once | `RemovingMembership_RevokesVisibilityAndStartImmediately` |
+
+Over HTTP (`backend/Platform.Tests/Assignments/AssignmentCommandsHttpTests.cs`, the test host replaces the deny-all ports with fakes and keeps the real group check):
+
+| Requirement ID | Scenario | Evidence (test) |
+| --- | --- | --- |
+| ASN-05, SEC-01 | a student of another group gets the same `403` as for a missing assignment, no attempt is created; a group member gets `201` | `Start_GroupAssignment_AnotherGroupGetsSame403AsMissing_MemberStarts` |
+| SEC-01 | unknown and foreign assignment give the same `403` | `Start_UnknownAndForeignAssignment_GetSame403` |
+| SEC-01 | a student ID in the body or a header is ignored; the session decides | `Start_StudentIdInBodyOrHeader_IsIgnored_SessionDecides` |
+
 ```powershell
 dotnet test backend/Platform.Tests --filter "FullyQualifiedName~StartAttemptServiceTests|FullyQualifiedName~AssignmentTests"
+dotnet test backend/Platform.Tests --filter "FullyQualifiedName~Start_GroupAssignment_AnotherGroupGetsSame403AsMissing_MemberStarts"
+dotnet test backend/Team21.Acc.Tests --filter "FullyQualifiedName~AssignmentGroupIntegrationTests"
 ```
 
-Control check: with the group check disabled, 5 of the new negative tests fail.
+Each Team 21 integration test runs twice: with in-memory membership and with PostgreSQL. The PostgreSQL run needs Docker and is skipped without it.
+
+Control check: with the group check disabled, 5 of the unit negative tests fail.
+
+### Known limitations
+
+- `IStartAttemptAuthorization` is `DenyAllStartAttemptAuthorization` and `IAttemptStore` is `UnavailableAttemptStore` (Team 15). Until the real adapters are registered, the running API refuses every start, including a group member. The HTTP test replaces both with fakes, so the group check is shown over HTTP in tests, not in the running application.
+- Teacher access to a group assignment is not part of the policy. The ASN-05 criterion concerns students only.
 
 ### Next steps
 
-- Done: DI registration, the route and the HTTP negative test for a student of another group.
-- Done: outside Development `IGroupMembership` is the ACC-06 adapter.
-- Real `IStartAttemptAuthorization` and `IAttemptStore` adapters (their owners).
-- Teacher access to a group assignment is not covered by the policy yet.
-- Record the denial reason in the server log / Audit module.
+- Done: the route (#482), DI registration of `StartAttemptService`, the real ACC-06 membership adapter (#491), the audit of every start outcome (Team 15), and the HTTP test for a student of another group.
+- Real `IStartAttemptAuthorization` (#105) and attempt store (Team 15); then the group check also works in the running application.
 
 ### Files
 

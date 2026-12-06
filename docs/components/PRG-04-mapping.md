@@ -48,7 +48,8 @@ Parametri ruta imaju `:guid` ograničenje: sintaksno neispravan GUID ne ulazi u 
 
 ## DFD: HTTP tokovi podataka
 
-Gornji i donji čvor predstavljaju isti HTTP klijent. Server računa `canManage`
+Gornji i donji čvor predstavljaju isti HTTP klijent. Zahtevi za izmenu sa aktivnom
+sesijom prolaze CSRF proveru pre centralne ACC provere. Server računa `canManage`
 prema aktuelnoj ACC odluci za izmenu iste laboratorije. Tokovi do tabela opisani
 su u [DFD-u skladišta](PRG-04-storage.md#dfd-kataloga-i-veza-kompetencija).
 
@@ -58,23 +59,26 @@ flowchart TB
   R["HTTP klijent · odgovor"]
 
   subgraph SERVER["Serverska granica poverenja · PRG-04"]
-    P1(["P1 · Proveri sesiju i nalog"])
+    P0(["P0 · CSRF za izmene i RequireAccess<br/>prg04.competency.access"])
+    P1(["P1 · Proveri sesiju i nalog u handleru"])
     P2(["P2 · Vrati katalog"])
     P3(["P3 · Proveri LAB čitanje<br/>i pripremi veze"])
     P4(["P4 · Proveri ACC izmenu<br/>i obradi jednu vezu"])
     P5(["P5 · Oblikuj HTTP odgovor"])
 
+    P0 -->|"Odobren zahtev"| P1
     P1 -->|"GET kataloga i potvrđen identitet"| P2
     P1 -->|"GET veza, UserId i LaboratoryId"| P3
     P1 -->|"PUT/DELETE, UserId,<br/>LaboratoryId i CompetencyId"| P4
-    P1 -->|"401 · odgovor o identitetu"| P5
+    P1 -->|"401 unauthenticated"| P5
     P2 -->|"200 · competencies<br/>ili bezbedna greška"| P5
     P3 -->|"200 · laboratoryId, laboratoryTitle,<br/>canManage, competencies<br/>ili bezbedna greška"| P5
     P4 -->|"201 i Location, 204<br/>ili bezbedna greška"| P5
   end
 
-  C -->|"Sesijski cookie, metod i putanja"| P1
-  P5 -->|"Status, javni podaci i zaglavlja"| R
+  C -->|"Sesijski cookie, metod i putanja<br/>X-CSRF-TOKEN za izmene"| P0
+  P0 -->|"403 csrf_invalid<br/>ili ACC 401/403 Problem Details"| R
+  P5 -->|"Status, telo i zaglavlja<br/>503 pri kvaru · 499 pri otkazivanju"| R
 
   style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
 ```
@@ -95,7 +99,8 @@ Ekran podržava pretragu kataloga, stanja učitavanja i praznih lista, bezbedne 
 
 ## Tok dodavanja veze
 
-Prikazan je tok PRG handlera, nakon prolaska prethodnih middleware provera. Dijagrami su zadržani iz prethodne verzije. Tekstualni ugovor iznad dodatno opisuje neočekivan kvar zavisnosti (`503`) i otkazivanje (`499`); sekvenca ispod grupiše proveru pristupa u servis iako je ona izdvojena u `CompetencyLinkAccess`.
+Tok počinje u PRG handleru, posle CSRF i ACC provera. Isprekidana strelica
+prikazuje završetak operacije pri neočekivanom kvaru zavisnosti ili otkazivanju.
 
 ```mermaid
 flowchart TB
@@ -103,7 +108,7 @@ flowchart TB
   AUTH -->|"ne"| E401["401 unauthenticated"]
   AUTH -->|"da"| VALID{"LaboratoryId nije prazan?"}
   VALID -->|"ne"| E400L["400 invalid_laboratory_id"]
-  VALID -->|"da"| ACCESS{"Laboratorija postoji<br/>i ACC dozvoljava izmenu?"}
+  VALID -->|"da"| ACCESS{"CompetencyLinkAccess<br/>Postoji laboratorija i<br/>ACC dozvoljava izmenu?"}
   ACCESS -->|"ne"| E404L["404 laboratory_not_found"]
   ACCESS -->|"da"| CID{"CompetencyId nije prazan?"}
   CID -->|"ne"| E400C["400 invalid_competency_id"]
@@ -111,51 +116,67 @@ flowchart TB
   STORE -->|"ne"| E503["503 competency_storage_unavailable"]
   STORE -->|"da"| EXISTS{"Kompetencija postoji?"}
   EXISTS -->|"ne"| E404C["404 competency_not_found"]
-  EXISTS -->|"da"| INSERT["INSERT ... ON CONFLICT DO NOTHING"]
-  INSERT --> CREATED{"Dodat novi red?"}
-  CREATED -->|"da"| R201["201 Created + Location"]
-  CREATED -->|"ne"| R204["204 No Content"]
+  EXISTS -->|"da"| INSERT["ILaboratoryCompetencyStore.AddAsync<br/>INSERT ... ON CONFLICT DO NOTHING"]
+  INSERT -->|"Nova veza"| R201["201 Created + Location"]
+  INSERT -->|"Postojeća veza"| R204["204 No Content"]
+  INSERT -->|"CompetencyNotFound"| E404C
+  INSERT -->|"StorageUnavailable"| E503
+
+  START -.->|"Kvar zavisnosti ili otkazivanje tokom obrade"| FAILURE["Završetak operacije<br/>PersistenceOperation"]
+  FAILURE -->|"DependencyUnavailable"| F503["503 · Problem Details"]
+  FAILURE -->|"Canceled"| F499["499"]
 ```
 
 ## Sekvenca: dve kompetencije na jednoj laboratoriji
 
-Preduslov: laboratorija L i kompetencije K1/K2 postoje; pozivalac ima aktivnu sesiju i pravo izmene L. Migracija PRG šeme je primenjena.
+Laboratorija L i kompetencije K1/K2 postoje, a PRG migracija je primenjena.
+Pozivalac ima aktivnu sesiju, važeći CSRF token i pravo izmene L. Sekvenca
+prikazuje pozive u handlerima nakon ulaznih provera.
 
 ```mermaid
 sequenceDiagram
-  actor C as HTTP klijent
+  participant C as HTTP klijent
   participant E as CompetencyEndpoints
   participant I as Prg04SessionIdentity
-  participant A as CompetencyLinkService / LAB / ACC
-  participant S as PRG skladište
+  participant L as CompetencyLinkService
+  participant A as CompetencyLinkAccess
+  participant S as PRG skladišni portovi
   participant DB as PostgreSQL
 
   loop K1 i K2
     C->>E: PUT /api/laboratories/L/competencies/K
     E->>I: Proveri sesiju i status naloga
     I-->>E: Serverski UserId
-    E->>A: ChangeAsync(UserId, L, K)
-    A->>A: Proveri laboratoriju, kurs i ACC pravo
-    A->>S: Proveri katalog i AddAsync(L, K)
-    S->>DB: INSERT ... ON CONFLICT DO NOTHING
+    E->>L: ChangeAsync(UserId, L, K,<br/>add = true)
+    L->>A: AuthorizeAsync(UserId, L,<br/>edit = true)
+    A->>A: Učitaj laboratoriju<br/>i proveri ACC izmenu
+    A-->>L: Odobrena izmena
+    L->>S: ICompetencyCatalog.ListAsync
+    S-->>L: Katalog za proveru kompetencije K
+    L->>S: ILaboratoryCompetencyStore<br/>AddAsync(L, K)
+    S->>DB: INSERT ...<br/>ON CONFLICT DO NOTHING
     DB-->>S: Dodat red ili postojeća veza
-    S-->>A: Rezultat upisa
-    A-->>E: Created ili NoContent
-    E-->>C: 201 ili 204
+    S-->>L: Rezultat upisa
+    L-->>E: Created ili NoContent
+    E-->>C: 201 sa Location ili 204
   end
 
   C->>E: GET /api/laboratories/L/competencies
   E->>I: Proveri sesiju i status naloga
-  E->>A: ReadAsync(UserId, L)
-  A->>A: Proveri laboratoriju, kurs i pravo čitanja
-  Note over A: Za studenta potvrdi objavu i usaglašen javni sadržaj
-  A->>S: GetForLaboratoryAsync(L)
+  I-->>E: Serverski UserId
+  E->>L: ReadAsync(UserId, L)
+  L->>A: AuthorizeAsync(UserId, L,<br/>edit = false)
+  A->>A: Učitaj laboratoriju<br/>i proveri LAB čitanje
+  Note over A: Za studenta proveri objavu<br/>i podudaranje ID-a i kursa
+  A-->>L: Odobreno čitanje i naslov laboratorije
+  L->>S: ILaboratoryCompetencyStore<br/>GetForLaboratoryAsync(L)
   S->>DB: SELECT kompetencija za L
   DB-->>S: K1 i K2
-  S-->>A: Lista
-  A->>A: Izračunaj canManage istom ACC politikom izmene
-  A-->>E: Ok
-  E-->>C: 200 laboratoryId, laboratoryTitle, canManage, competencies
+  S-->>L: Lista
+  L->>A: CanManageAsync(UserId, L)
+  A-->>L: Odluka iste ACC politike izmene
+  L-->>E: Ok
+  E-->>C: 200 · laboratoryId, laboratoryTitle,<br/>canManage, competencies
 ```
 
 `DELETE /api/laboratories/L/competencies/K1` prolazi iste provere identiteta i prava izmene, zatim uklanja samo vezu L–K1. Veza L–K2, katalog i veze drugih laboratorija ostaju sačuvani.

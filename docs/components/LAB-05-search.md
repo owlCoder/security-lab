@@ -60,12 +60,21 @@ Spoljna biblioteka i dalje može da baci izuzetak; aplikaciona granica ga pretva
 
 ## Razvojni demo pretrage
 
-Standardni `Platform.Api` launch profil uključuje `LabSearchDemo:Enabled`. Kada se koristi postojeće memorijsko `ILaboratoryRepository` skladište u Development okruženju, LAB-05 dodaje dva demo nacrta:
+Za automatsko popunjavanje lokalne PostgreSQL baze demo podacima za LAB-05 i PRG-04, pokrenuti iz korena repozitorijuma:
 
+```powershell
+pwsh -File scripts/seed-lab05-prg04.ps1
+```
+
+Potrebni su PowerShell 7.4 ili noviji, Docker, .NET EF alat i lokalni `.env` sa podešavanjima baze. Skripta pokreće Docker Compose bazu, primenjuje migracije i dodaje demo laboratorije i veze sa kompetencijama. Uspešno izvršavanje završava porukom `LAB-05 i PRG-04 seed je zavrsen.`
+
+Standardni `Platform.Api` launch profil uključuje `LabSearchDemo:Enabled`. Kada se koristi postojeće memorijsko `ILaboratoryRepository` skladište u Development okruženju, LAB-05 dodaje tri demo zapisa.
+
+- `44444444-4444-4444-4444-444444444444` — „Analiza sumnjivih prijava”, sa istim ID-em, kursom, autorom i naslovom kao postojeća objavljena LabVisibility demo laboratorija.
 - `55555555-5555-5555-5555-555555555555` — „Provera integriteta preuzetog fajla”, sa istim ID-em, kursom, autorom i naslovom kao postojeći LabVisibility demo nacrt.
 - `66666666-6666-6666-6666-666666666666` — „LAB-05: Pretraga i kontrola pristupa”, zaseban primer za LAB-05.
 
-Oba pripadaju postojećem demo kursu `aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa` i nastavniku `11111111-1111-1111-1111-111111111111`. Izbor „marko – Nastavnik” sada šalje taj identifikator, a „ana – Student” identifikator postojećeg demo studenta `22222222-2222-2222-2222-222222222222`. Ne dodaju se nova članstva niti menjaju politike pristupa.
+Sva tri zapisa pripadaju postojećem demo kursu `aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa` i nastavniku `11111111-1111-1111-1111-111111111111`. Izbor „marko – Nastavnik” šalje taj identifikator, a „ana – Student” identifikator postojećeg demo studenta `22222222-2222-2222-2222-222222222222`.
 
 Pokretanje API-ja iz korena repozitorijuma:
 
@@ -73,11 +82,11 @@ Pokretanje API-ja iz korena repozitorijuma:
 dotnet run --project backend/Platform.Api --configuration Release --launch-profile Platform.Api
 ```
 
-Frontend se pokreće u drugom terminalu iz `frontend` direktorijuma komandom `npm run dev`. U panelu „Pretraga laboratorija” izabrati nastavnika i pretražiti prazan naziv, `integriteta` ili `LAB-05`. Nastavnik nalazi dva nacrta bez upita; student ih ne vidi prema postojećem `laboratory.read` pravilu; anonimni zahtev dobija 401. Promena korisnika uklanja prethodne rezultate.
+Frontend se pokreće u drugom terminalu iz `frontend` direktorijuma komandom `npm run dev`. U panelu „Pretraga laboratorija” nastavnik autor može da pronađe sva tri zapisa praznim upitom ili da suzi rezultate po nazivu. Upisani student vidi samo objavljenu laboratoriju `4444…`. Anonimni zahtev dobija `401`. Promena korisnika uklanja prethodne rezultate.
 
 Demo se može isključiti sa `LabSearchDemo:Enabled=false` (npr. argument `--LabSearchDemo:Enabled=false`). Bez launch profila zastavica je podrazumevano isključena, pa test hostovi i CI ne dobijaju nenaručene demo podatke. Seed ne prepisuje postojeće laboratorije sa istim ID-em, ne koristi PostgreSQL i nikada ne radi van Development okruženja.
 
-Objavljena LabVisibility laboratorija `4444…` nije kopirana kao nacrt: postojeći LAB-01 `LabStatus` podržava samo `Draft` i `Archived`, pa bi takvo mapiranje bilo netačno. Ovde nisu prošireni životni ciklus, prava pristupa ni metadata skladište LAB-02; bez metadata konfiguracije filteri po osobinama i dalje ostaju nedostupni.
+LAB zapis `4444…` ima status životnog ciklusa `Draft`, a objavljenost i javni naslov dolaze iz LabVisibility. Isti ID i kurs omogućuju upisanom studentu da otvori i PRG-04 kompetencije kada je njegovo skladište podešeno. Filteri po osobinama i dalje zahtevaju LAB-02 metapodatke.
 
 Nesklad starog `marko`/`ana` identifikatora i GUID članstava je razvojna integraciona zavisnost postojećih komponenti. LAB-05 je usklađuje radi demonstracije pretrage. Zaseban problem forme za kreiranje koja još ne šalje `courseId` već je evidentiran u [LAB-03 dokumentaciji](LAB-03.md); ovaj zahvat ne menja LAB-01/LAB-03 kreiranje.
 
@@ -100,46 +109,44 @@ Ključno pravilo: **laboratorija je u rezultatu pretrage samo ako bi je isti kor
 
 ## Dijagram arhitekture
 
-Prikaz je usmeren na osnovnu arhitekturu pretrage. Puna strelica označava postojeću vezu, isprekidana planirani adapter za lokalni LAB port. Dijagrami su zadržani iz prethodne verzije i još prikazuju stare nazive `SafeErrors`, `Fold` i šire skladišne ugovore. Aktuelna podela i obrada rezultata opisane su u odeljku „Podela odgovornosti i obrazac rezultata“.
+Obe rute koriste centralni ACC-05 i lokalni LAB filter. Podrazumevani identitet dolazi iz IDN sesije. Testni identitet je dostupan u `Development` okruženju uz `Laboratories:UseTestIdentity=true`.
 
 ```mermaid
 flowchart TB
   subgraph FE["frontend/src (React / TypeScript)"]
-    SEC["LabsSection"] --> PICK["TestUserPicker (FAKE)"]
-    SEC --> SEARCH["LabSearch (LAB-05)<br/>forma role=search, lista rezultata"]
-    SEARCH --> API["api/labs.ts: searchLabs()<br/>URLSearchParams, poznati kodovi grešaka"]
+    SEC["LabsSection"] --> SEARCH["LabSearch (LAB-05)<br/>forma role=search, lista rezultata"]
+    SEARCH --> API["api/labs.ts<br/>searchLabs · getLabFilterOptions"]
   end
 
-  API -->|"GET /api/laboratories/search"| ROUTES
+  subgraph BE["Server · Platform.Api i LAB skladište"]
+    direction TB
+    ACC["ACC-05 · RequireAccess(laboratory.search)"]
+    ACC --> ROUTES["LaboratorySearchEndpoints<br/>/api/laboratories i /api/labs<br/>CompleteAsync · PersistenceOperation"]
+    ROUTES --> FILTER["RequireLabAccess(laboratory.search)"]
+    ACC --> SUBJECT["LaboratorySubjectProvider<br/>IDN sesija"]
+    FILTER -->|"Pretraga · q i filteri"| SVC["LaboratorySearchService<br/>podudaranje, rangiranje, limit 50"]
+    FILTER -->|"Opcije filtera"| OPTIONS["LaboratorySearchOptionsService"]
 
-  subgraph BE["Platform.Api / Modules/Laboratories"]
-    ROUTES["LaboratoriesEndpoints<br/>GET /search (i /api/labs/search)"]
-    SAFE["SafeErrors<br/>genericki 500 + traceId"]
-    FILTER["AccessCheckFilter<br/>RequireLabAccess(laboratory.search): 401/403"]
-    QUERY["Čitanje opcionog q i filtera<br/>400 za neispravne parametre"]
-    SVC["LaboratorySearchService<br/>provera prava po laboratoriji, poređenje, redosled, limit 50"]
-    TERM["LabTitleSearch<br/>validacija upita, Fold: mala slova, bez kvačica"]
-    VIS["LabOpenPolicy + ICourseMembership<br/>(postojeće pravilo otvaranja)"]
-    REPO[["ILaboratoryRepository.ListAsync"]]
-
-    ROUTES --> SAFE --> FILTER --> QUERY --> SVC
-    SVC --> TERM
-    SVC --> VIS
-    SVC --> REPO
+    SVC --> TERM["LabTitleSearch.TryFold"]
+    SVC --> DEFINITIONS["LabSearchFilterCatalog"]
+    OPTIONS --> DEFINITIONS
+    SVC --> ACCESS["LaboratorySearchAccess<br/>laboratory.search i laboratory.read"]
+    OPTIONS --> ACCESS
+    ACCESS --> READ["LaboratoryReadAccess<br/>ICourseMembership · LabOpenPolicy"]
+    READ --> PUBLIC["ILabPublicContentReader<br/>objavljeni sadržaj za studenta"]
+    ACCESS --> LABS[["ILaboratoryListing"]]
+    SVC --> METADATA[["ILaboratoryMetadataReader"]]
+    OPTIONS --> METADATA
+    LABS --> REPO["ILaboratoryRepository<br/>memorijski ili PostgreSQL adapter"]
+    METADATA --> ADAPTERS["PostgresLaboratoryStore uz Authoring konekciju<br/>ili MetadataCatalogStore u Development-u bez nje"]
   end
 
-  FILTER --> IDC["IIdentityContext<br/>Development: Fake / ostalo: Anonymous"]
-  FILTER --> ACD["IAccessDecision<br/>Development: Fake / ostalo: DenyAll"]
-  SVC -->|"laboratory.read za svaku laboratoriju"| ACD
-  REPO --> MEM[("InMemoryLaboratoryRepository")]
-  REPO --> PG[("PostgresLaboratoryRepository<br/>ako postoji ConnectionStrings:Authoring")]
-  ACD -.-> ACC["Platform.Access (planiran adapter)"]
-  VIS --> COURSE["Postojeći ugovor za članstvo na kursu"]
+  API -->|"GET /search ili /search/filters"| BE
 ```
 
 ## DFD sa granicom poverenja klijent–server
 
-Ulaz i izlaz predstavljaju isti klijent pretrage. Oznake P i D označavaju procese i logička skladišta.
+Ulaz i izlaz predstavljaju isti klijent pretrage. Oznake P i D označavaju procese i logička skladišta. Isprekidane strelice prikazuju ishod pri kvaru zavisnosti ili otkazivanju.
 
 ```mermaid
 flowchart TB
@@ -147,39 +154,43 @@ flowchart TB
   R["Klijent pretrage · odgovor"]
 
   subgraph SERVER["Serverska granica poverenja · LAB-05"]
-    P1(["P1 · Proveri identitet<br/>i laboratory.search"])
+    P1(["P1 · Proveri identitet i laboratory.search<br/>ACC-05 i lokalni LAB filter"])
     P2(["P2 · Validiraj i normalizuj kriterijume<br/>Proveri dostupnost aktivnih filtera"])
-    P3(["P3 · Utvrdi vidljivost po laboratoriji<br/>laboratory.read i LabOpenPolicy"])
+    P3(["P3 · Utvrdi vidljivost po laboratoriji<br/>laboratory.read i LaboratoryReadAccess"])
     P4(["P4 · Uporedi naziv<br/>i primeni aktivne LAB-02 filtere"])
-    P5(["P5 · Sortiraj i pripremi odgovor<br/>Najviše 50 stavki"])
-    D1[("D1 · Laboratorije<br/>ILaboratoryRepository")]
-    D2[("D2 · LAB-02 metapodaci<br/>ILaboratoryMetadataStore")]
-    D3[("D3 · Serverski log pretrage")]
+    P5(["P5 · Sortiraj i ograniči rezultate<br/>Najviše 50 stavki"])
+    P8(["P8 · Mapiraj rezultat na HTTP"])
+    D1[("D1 · Laboratorije<br/>ILaboratoryListing")]
+    D2[("D2 · LAB-02 metapodaci<br/>ILaboratoryMetadataReader")]
+    D3[("D3 · Serverski log i audit pristupa")]
 
     P1 -->|"Identitet pozivaoca i parametri zahteva"| P2
-    P1 -->|"Odbijanje: radnja, korisnik i razlog"| D3
+    P1 -->|"Evidencija odbijanja pristupa"| D3
     P2 -->|"Identitet, ključ naziva i validirani filteri"| P3
     D1 -->|"Zapisi laboratorija iz ListAsync"| P3
-    P3 -->|"Dostupne laboratorije, kriterijumi i ID pozivaoca"| P4
-    P4 -->|"ID dostupne laboratorije čiji naziv odgovara (uz aktivne filtere)"| D2
+    P3 -->|"Dostupne laboratorije, naslovi,<br/>kriterijumi i identitet"| P4
+    P4 -->|"ID pogotka uz aktivne filtere"| D2
     D2 -->|"Težina, tip i oznake, ako postoje"| P4
     P4 -->|"Pogoci, ključ naziva i ID pozivaoca"| P5
     P5 -->|"ID pozivaoca, dužina ključa, broj rezultata i truncated"| D3
+    P5 -->|"items, truncated"| P8
+    P2 -->|"400 INVALID_QUERY<br/>ili 503 FILTERS_UNAVAILABLE"| P8
+    P3 -.->|"Kvar zavisnosti ili otkazivanje"| P8
+    P4 -.->|"Kvar zavisnosti ili otkazivanje"| P8
   end
 
-  C -->|"GET /search · opcioni q, difficulty, type, tag i ulaz identiteta"| P1
+  C -->|"GET /search · identitet i kriterijumi<br/>q, difficulty, type, tag"| P1
   P1 -->|"401 ili 403 · odbijanje"| R
-  P2 -->|"400 INVALID_QUERY ili<br/>503 FILTERS_UNAVAILABLE"| R
-  P5 -->|"200 · items, truncated"| R
+  P8 -->|"200 · items, truncated<br/>ili 400, 500, 503, 499"| R
 
   style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
 ```
 
-Parametri zahteva i razvojni ulaz identiteta (`X-Test-User` u Development-u) proveravaju se na serveru. P3 koristi sačuvani kurs, `ICourseMembership` i, za studenta, objavljeni sadržaj iz `ILabPublicContentReader`. Do poređenja naziva i čitanja metapodataka stižu samo laboratorije koje je korisniku dozvoljeno da čita.
+P3 koristi sačuvani kurs, `ICourseMembership` i, za studenta, objavljeni sadržaj iz `ILabPublicContentReader`. Do poređenja naziva i čitanja metapodataka stižu samo laboratorije koje je korisniku dozvoljeno da čita.
 
 P4 čita LAB-02 metapodatke samo uz aktivan filter po težini, tipu ili oznaci, i to tek kada i naziv zadovolji kriterijum. Bez konfigurisanog skladišta takav zahtev dobija `503 FILTERS_UNAVAILABLE`, a osnovna pretraga ostaje dostupna. Zaseban tok za `GET /search/filters` prikazan je u [LAB-05-filtering.md](LAB-05-filtering.md#dfd-pretraga-opcije-i-provera-pristupa).
 
-P1 pre vraćanja `401` ili `403` beleži radnju, korisnika i razlog odbijanja u serverski log. Kod neočekivanog neuspeha granica `LaboratorySearchEndpoints` prevodi rezultat u generički `500` sa `traceId`. LAB-05 rute imaju svoj filter za završetak operacije, dok `SafeErrors` ostaje na ostalim LAB rutama. Tekst upita nije u odgovoru o grešci ni u logu pretrage.
+P8 mapira kvar zavisnosti na generički `500` sa `traceId`, a otkazivanje na `499`. `LaboratorySearchEndpoints` koristi filter `CompleteAsync` za završetak operacije. Log pretrage beleži dužinu upita i broj rezultata.
 
 ## Model pretnji: imovina → zloupotreba → kontrola → test
 

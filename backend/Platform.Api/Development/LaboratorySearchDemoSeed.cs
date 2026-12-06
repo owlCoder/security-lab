@@ -35,9 +35,11 @@ public static class LaboratorySearchDemoSeed
         }
 
         DateTimeOffset createdAt = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow();
-        var drafts = LabVisibilityDemoSeed.Create()
+        var demoLaboratories = LabVisibilityDemoSeed.Create()
             .Select(item => item.Content)
-            .Where(content => content.State == LabVisibilityState.Draft)
+            .Where(content => content.State == LabVisibilityState.Draft
+                || (content.LabId == LabVisibilityDemoSeed.PublishedLabId && content.State == LabVisibilityState.Published))
+            // The LAB lifecycle and the LabVisibility publication state are stored separately.
             .Select(content => Laboratory.Rehydrate(content.LabId, content.CourseId, content.Title,
                 LabStatus.Draft, content.AuthorId, createdAt))
             .Append(Laboratory.Rehydrate(
@@ -45,14 +47,14 @@ public static class LaboratorySearchDemoSeed
                 LabVisibilityDemoSeed.DemoCourseId, "LAB-05: Pretraga i kontrola pristupa",
                 LabStatus.Draft, LabVisibilityDemoSeed.TeacherId, createdAt));
 
-        foreach (Laboratory draft in drafts.Select(result => result.Laboratory).OfType<Laboratory>())
+        foreach (Laboratory laboratory in demoLaboratories.Select(result => result.Laboratory).OfType<Laboratory>())
         {
             if (cancellationToken.IsCancellationRequested)
                 return false;
 
-            if (await repository.GetByIdAsync(draft.Id, cancellationToken) is null)
+            if (await repository.GetByIdAsync(laboratory.Id, cancellationToken) is null)
             {
-                await repository.AddAsync(draft, cancellationToken);
+                await repository.AddAsync(laboratory, cancellationToken);
             }
         }
 

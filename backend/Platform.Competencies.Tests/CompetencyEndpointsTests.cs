@@ -15,6 +15,7 @@ using Platform.Access.Contracts;
 using Platform.Access.Domain.Enums;
 using Platform.Access.Domain.Models;
 using Platform.Access.Infrastructure.Policies;
+using Platform.Api.Development;
 using Platform.Api.Endpoints;
 using Platform.Api.Modules.Competencies;
 using Platform.Api.Modules.Laboratories.Application;
@@ -29,6 +30,7 @@ using Platform.Identity.Models.Accounts;
 using Platform.LabVisibility.Contracts;
 using Platform.LabVisibility.Domain;
 using Platform.LabVisibility.Infrastructure.Membership;
+using Platform.LabVisibility.Infrastructure.Persistence;
 using AccountStatus = Platform.Identity.Enums.AccountStatus;
 using CourseRole = Platform.LabVisibility.Contracts.CourseRole;
 using Platform.Identity.Testing;
@@ -290,6 +292,38 @@ public sealed class CompetencyEndpointsTests
         Assert.That(factory.Store.HasLink(LabId, CompetencyId), Is.False);
         Assert.That(factory.Store.HasLink(LabId, SecondCompetencyId), Is.True);
         Assert.That(factory.Store.HasLink(ForeignLabId, CompetencyId), Is.True);
+    }
+
+    [Test]
+    public async Task StudentCanReadCompetenciesForTheSeededPublishedDemoLaboratory()
+    {
+        using var factory = new Prg04Factory("Development");
+        var content = LabVisibilityDemoSeed.Create()
+            .Single(item => item.Content.LabId == LabVisibilityDemoSeed.PublishedLabId).Content;
+        factory.PublicContent.Content = content;
+        factory.Membership.Set(content.CourseId, Student, CourseRole.Student);
+        factory.Store.Seed(content.LabId, CompetencyId);
+
+        using var demoHost = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting(LaboratorySearchDemoSeed.EnabledSetting, "true");
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<ILaboratoryRepository>();
+                services.AddSingleton<ILaboratoryRepository, InMemoryLaboratoryRepository>();
+            });
+        });
+        using var client = demoHost.CreateCsrfClient();
+        using var response = await Send(client, "GET", Links(content.LabId), "student");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var links = (await response.Content.ReadFromJsonAsync<LaboratoryCompetenciesResponse>())!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(links.LaboratoryId, Is.EqualTo(content.LabId));
+            Assert.That(links.CanManage, Is.False);
+            Assert.That(links.Competencies.Select(item => item.Id), Is.EqualTo(new[] { CompetencyId }));
+        });
     }
 
     [TestCase("PUT")]

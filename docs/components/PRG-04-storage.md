@@ -94,29 +94,30 @@ Nema direktnog stranog ključa ka tuđoj tabeli laboratorija, preslikavanja tuđ
 entiteta niti upisa u njihove tabele. Postojanje laboratorije, članstvo i identitet
 proveravaju se preko postojećih ugovora modula; PRG-04 poseduje samo svoje podatke.
 
-Dijagrami u ovom dokumentu zadržani su iz prethodne verzije. Provera pristupa prikazana unutar `CompetencyLinkService` sada je izdvojena u `CompetencyLinkAccess`, a aktuelni ugovor za čitanje laboratorije je `ILaboratoryLookup`.
-
 ```mermaid
 flowchart LR
-  Caller["PRG-04 HTTP granica<br/>aktivna sesija i nalog"] --> Guard["CompetencyLinkService<br/>laboratorija + pravo nad njom"]
-  Guard --> Store["ILaboratoryCompetencyStore"]
-  Guard --> Catalog["ICompetencyCatalog"]
-  Catalog["ICompetencyCatalog"] --> Adapter["PostgresLaboratoryCompetencyStore"]
+  Caller["CompetencyEndpoints<br/>posle CSRF i ACC ulaznih provera"] --> Links["CompetencyLinkService"]
+  Caller --> Listing["CompetencyCatalogService"]
+  Links --> Guard["CompetencyLinkAccess<br/>LAB čitanje ili ACC izmena"]
+  Guard --> Laboratory["ILaboratoryLookup"]
+  Links --> Store["ILaboratoryCompetencyStore"]
+  Links --> Catalog["ICompetencyCatalog"]
+  Listing --> Catalog
+  Catalog --> Adapter["PostgresLaboratoryCompetencyStore"]
   Store --> Adapter
   Adapter --> DB[("prg04.competencies<br/>prg04.laboratory_competencies")]
 ```
 
-Tok za veze: HTTP poziv → aktivna sesija i nalog → postojeća laboratorija i pravo
-čitanja ili izmene → provera ID-a kompetencije i kataloga pri izmeni → čitanje,
-upis ili brisanje u PRG-04 šemi → rezultat. Katalog zahteva samo aktivan identitet.
-Rute imaju `DelegatesToLegacyAuthorization`, jer handler sprovodi te provere;
-izmena iz handlera poziva ACC engine. U Development okruženju, gde zajednički
-sesijski middleware preskače LAB rute, `Prg04SessionIdentity` sam validira cookie.
+Sve rute koriste `RequireAccess` sa radnjom `prg04.competency.access`.
+`CompetencySubjectProvider` i handler koriste isti `Prg04SessionIdentity` za
+proveru aktivne sesije i naloga. Za veze `CompetencyLinkService` razrešava
+skladišne portove posle provere koju obavlja `CompetencyLinkAccess`.
 
 ### DFD kataloga i veza kompetencija
 
-DFD prati podatke do dve tabele PRG-04. Ulaz i izlaz predstavljaju isti HTTP klijent.
-Samostalni katalog traži aktivnu sesiju. Za veze servis proverava laboratoriju i odgovarajuće pravo pre pristupa skladišnim portovima.
+DFD počinje u PRG handleru, posle ulaznih CSRF i ACC provera iz
+[HTTP DFD-a](PRG-04-mapping.md#dfd-http-tokovi-podataka). Za operacije nad vezama
+provera laboratorije i odgovarajućeg prava prethodi pristupu skladišnim portovima.
 
 ```mermaid
 flowchart TB
@@ -125,7 +126,7 @@ flowchart TB
 
   subgraph SERVER["Serverska granica poverenja · PRG-04"]
     P1(["P1 · Proveri sesiju i nalog<br/>Prg04SessionIdentity"])
-    P2(["P2 · Obradi katalog ili proveri pravo nad vezama"])
+    P2(["P2 · Obradi katalog ili proveri pravo nad vezama<br/>CompetencyCatalogService · CompetencyLinkAccess"])
     P3(["P3 · Čitaj ili menjaj PRG podatke<br/>PostgresLaboratoryCompetencyStore"])
     P4(["P4 · Sastavi HTTP odgovor"])
     D1[("D1 · prg04.competencies")]
@@ -133,16 +134,17 @@ flowchart TB
 
     P1 -->|"UserId, operacija i ID-evi iz putanje"| P2
     P2 -->|"Zahtev za katalog ili dozvoljena<br/>operacija za L ili par L–K"| P3
-    P2 -->|"Kontekst za odgovor<br/>ili odbijanje zahteva"| P4
+    P2 -->|"Kontekst za odgovor, odbijanje<br/>ili neuspeh provere"| P4
     P3 -->|"Katalog, detalji veza ili provera K"| D1
     D1 -->|"Zapisi kompetencija"| P3
     P3 -->|"ID laboratorije ili par ID-eva veze"| D2
     D2 -->|"Veze ili ishod upisa/brisanja"| P3
     P3 -->|"Kompetencije ili ishod izmene"| P4
+    P3 -->|"Kvar skladišta ili otkazivanje"| P4
   end
 
   C -->|"Sesijski cookie, operacija i ID-evi iz putanje"| P1
-  P1 -->|"401 · nevažeći identitet"| R
+  P1 -->|"401 unauthenticated"| R
   P4 -->|"Katalog, veze sa canManage,<br/>ishod izmene ili bezbedna greška"| R
 
   style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
@@ -170,6 +172,14 @@ upis nije sačuvan. Zahtevi se prekidaju pri promeni laboratorije/korisnika ili
 napuštanju ekrana, tako da zastareo odgovor ne menja novi prikaz.
 
 ## Baza i migracije
+
+Za automatsko popunjavanje lokalne PostgreSQL baze demo podacima za LAB-05 i PRG-04, pokrenuti iz korena repozitorijuma:
+
+```powershell
+pwsh -File scripts/seed-lab05-prg04.ps1
+```
+
+Potrebni su PowerShell 7.4 ili noviji, Docker, .NET EF alat i lokalni `.env` sa podešavanjima baze. Uspešno izvršavanje završava porukom `LAB-05 i PRG-04 seed je zavrsen.`
 
 Modul koristi EF Core 10 i PostgreSQL. `CompetenciesDbContext` poseduje samo:
 

@@ -44,9 +44,10 @@ Po uzoru na IDN-05 koristi se postojeći `PersistenceOperation`, koji neuspešan
 
 ## DFD: granica odgovornosti PRG-04
 
-Gornji i donji klijentski čvor predstavljaju isti React ekran. Katalog je dostupan
-uz aktivnu sesiju i nalog. Čitanje veza zahteva LAB vidljivost, a izmena zasebno
-ACC pravo `prg04.competency.links.manage`.
+Gornji i donji klijentski čvor predstavljaju isti React ekran. Sve rute prolaze
+ACC proveru `prg04.competency.access`, a izmene sa aktivnom sesijom prolaze i CSRF
+proveru. Čitanje veza zahteva LAB vidljivost, a izmena zasebno ACC pravo
+`prg04.competency.links.manage`.
 
 ```mermaid
 flowchart TB
@@ -54,41 +55,49 @@ flowchart TB
   R["React LaboratoryCompetencies<br/>Odgovor klijentu"]
 
   subgraph SERVER["Serverska granica poverenja · PRG-04"]
-    P1(["P1 · Proveri sesiju i nalog"])
-    P2(["P2 · Proveri pristup laboratoriji<br/>LAB čitanje ili ACC izmena"])
-    P3(["P3 · Čitaj katalog ili obradi veze"])
+    P0(["P0 · Proveri CSRF za izmene<br/>i centralni ACC pristup"])
+    P1(["P1 · Proveri sesiju i nalog u handleru"])
+    P2(["P2 · Proveri pristup laboratoriji<br/>CompetencyLinkAccess"])
+    P3(["P3 · Čitaj katalog ili obradi veze<br/>CompetencyCatalogService · CompetencyLinkService"])
     P4(["P4 · Pripremi HTTP odgovor"])
     D1[("D1 · prg04.competencies")]
     D2[("D2 · prg04.laboratory_competencies")]
 
+    P0 -->|"Odobren zahtev"| P1
     P1 -->|"Potvrđen identitet i zahtev za katalog"| P3
     P1 -->|"UserId, operacija i ID-evi za veze"| P2
-    P2 -->|"ID laboratorije za čitanje<br/>ili par ID-eva za izmenu"| P3
-    P2 -->|"Naslov i canManage<br/>ili odbijanje pristupa"| P4
+    P2 -->|"Dozvoljeno čitanje i naslov<br/>ili dozvoljena izmena veze"| P3
+    P2 -->|"Odbijanje ili neuspeh provere"| P4
     P3 -->|"Katalog, detalji veza ili provera kompetencije"| D1
     D1 -->|"Zapisi kompetencija"| P3
     P3 -->|"ID laboratorije ili par ID-eva veze"| D2
     D2 -->|"Veze ili ishod izmene"| P3
-    P3 -->|"Rezultat čitanja, izmene ili bezbedna greška"| P4
+    P3 -->|"Rezultat čitanja ili izmene<br/>sa canManage za čitanje veza"| P4
+    P3 -->|"Kvar zavisnosti ili otkazivanje"| P4
   end
 
-  C -->|"Sesijski cookie, metod i ID-evi iz putanje"| P1
-  P1 -->|"401 · odgovor o identitetu"| R
+  C -->|"Sesijski cookie, metod i putanja<br/>CSRF token za izmene"| P0
+  P0 -->|"403 csrf_invalid<br/>ili ACC 401/403 Problem Details"| R
+  P1 -->|"401 unauthenticated"| R
   P4 -->|"Katalog, veze sa canManage,<br/>ishod izmene ili bezbedna greška"| R
 
   style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
 ```
 
-P2 koristi `CompetencyLinkAccess` sa `ILaboratoryLookup` i zajedničkim `LaboratoryReadAccess`, koji čita `ICourseMembership`, a za studentsko čitanje
-i `ILabPublicContentReader`. Odluka o izmeni i vrednost `canManage` dolaze iz
-`IAccessDecision`. Podaci kataloga i veza pripadaju PRG-04.
+P2 koristi `ILaboratoryLookup` i zajednički `LaboratoryReadAccess`, koji čita
+`ICourseMembership`, a za studenta i `ILabPublicContentReader`. Posle čitanja
+veza P3 računa `canManage` preko iste ACC politike koja se koristi pri izmeni.
 
 ## Arhitektura
 
 ```mermaid
 flowchart TB
-  CLIENT["React LaboratoryCompetencies<br/>AuthContext.request"] --> EP["CompetencyEndpoints"]
-  EP --> ID["Prg04SessionIdentity<br/>sesija + status naloga"]
+  CLIENT["React LaboratoryCompetencies<br/>AuthContext.request"] --> CSRF["CsrfProtectionMiddleware<br/>provera PUT i DELETE"]
+  CSRF --> ENTRY["ACC-05 · RequireAccess<br/>prg04.competency.access"]
+  ENTRY --> SUBJECT["CompetencySubjectProvider"]
+  SUBJECT --> ID["Prg04SessionIdentity<br/>sesija i aktivan nalog"]
+  ENTRY --> EP["CompetencyEndpoints<br/>HTTP mapiranje CompetencyOperationResult"]
+  EP --> ID
   EP --> LIST["CompetencyCatalogService"] --> CATALOG["ICompetencyCatalog"]
   EP --> SERVICE["CompetencyLinkService"]
   SERVICE --> ACCESS["CompetencyLinkAccess"]
@@ -96,8 +105,7 @@ flowchart TB
   ACCESS --> READ["LaboratoryReadAccess<br/>LabOpenPolicy + ICourseMembership"]
   READ --> PUBLIC["Student: ILabPublicContentReader<br/>objavljena laboratorija istog kursa"]
   ACCESS --> EDIT["canManage i izmena: IAccessDecision<br/>CompetencyLinkManagePolicy"]
-  EDIT --> LAB
-  EDIT --> MEMBER["ICourseMembership<br/>nastavnik konkretnog kursa"]
+  EDIT --> OWNER["CompetencyLinkOwnership<br/>ILaboratoryLookup · ICourseMembership"]
   SERVICE --> CATALOG["ICompetencyCatalog"]
   SERVICE --> LINKS["ILaboratoryCompetencyStore"]
   CATALOG --> STORE["PostgresLaboratoryCompetencyStore"]
@@ -107,11 +115,9 @@ flowchart TB
 
 DI registracija prosleđuje tipizirane fabrike kataloga i skladišta. One razrešavaju zavisnosti posle provere pristupa i omogućavaju odgovor `503` kada skladište nije podešeno.
 
-Dijagrami su zadržani bez dopune granama za `DependencyUnavailable` i `Canceled`. Aktuelni ishodi navedeni su u tekstualnom HTTP ugovoru.
-
 ## Tok podataka i prava
 
-1. `SessionCheckMiddleware` proverava sesiju pre handlera, osim postojećeg razvojnog izuzetka za `/api/laboratories`. Kada middleware odbije odsutnu ili nevažeću sesiju, vraća `401` sa `{ "code": "session_invalid" }`. Handler zatim razrešava aktivnu sesiju i ponovo proverava da je nalog aktivan; njegovo odbijanje koristi `401` sa `{ "error": "unauthenticated" }`. `X-Test-User`, `X-Stub-User` i vrednosti iz tela zahteva ne mogu da zamene sesiju.
+1. CSRF middleware proverava izmene sa aktivnom sesijom. Centralni ACC zatim proverava `prg04.competency.access` preko `CompetencySubjectProvider`. Odbijanje u ACC sloju daje `401` ili `403` u formatu Problem Details. ACC i handler razrešavaju identitet preko `Prg04SessionIdentity`. Kada handler odbije zahtev zbog neuspele provere identiteta, vraća `401` sa `{ "error": "unauthenticated" }`.
 2. Katalog se čita za prijavljenog korisnika. Za operacije nad vezama servis prvo učitava laboratoriju i njen sačuvani `CourseId`; ne prihvata kurs iz zahteva.
 3. Za čitanje se primenjuju postojeća LAB pravila konteksta. Student dodatno može čitati veze samo ako laboratorija nije arhivirana i `ILabPublicContentReader` vrati objavljen sadržaj sa istim ID-em laboratorije i kursa. Nastavnik koji je autor zadržava pristup i nacrtima. Za izmenu je potrebna posebna ACC radnja: pozivalac mora biti autor laboratorije i nastavnik njenog kursa. Pravo čitanja samo po sebi ne daje pravo izmene.
 4. Tek nakon provere laboratorije i prava pristupa čita se ili menja PRG skladište. Nepostojeća i nedozvoljena laboratorija daju isti `404` odgovor, bez čitanja njenih kompetencija.

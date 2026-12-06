@@ -1,380 +1,102 @@
 # SCUTUM — Team 7 Technical Documentation
 
-**Project:** SCUTUM — Information Security and Digital Trust Platform  
-**Team:** Team 7  
-**Subsystem:** Identity and Authentication  
-**Document status:** Working technical documentation  
-**Version:** 1.0
+**Project:** Interactive Laboratory Platform — Security Lab
+**Team:** Team 7 (SCUTUM)
+**Assigned requirements:** IDN-04 (J — core) and IDN-09 (P — extension)
+**Version:** 1.1 (working final-documentation revision)
+**Reviewed implementation baseline:** `3501bb69`
+**Status:** Planned implementations integrated; final acceptance evidence and individual contributions under verification.
 
----
+## 1. Normative basis and scope
 
-## 1. Project Overview
+The authoritative source is [PROJECT_SPECIFICATION_OIB.pdf](../spec/PROJECT_SPECIFICATION_OIB.pdf), SHA-256 `9008850d81a0866073ac60fa784a8685f987f141cb052ec00b94acc83647fbc9`, especially §4.1 (printed pp. 6–7), §7 (security and nonfunctional requirements), §7.1 (threats and trust boundaries), and §8 (verification and acceptance). The component documents follow [PROJECT_COMPONENT.md](../templates/PROJECT_COMPONENT.md) and the [KT2 checklist](../CHECKPOINT_2.md).
 
-SCUTUM is a modular platform designed to support information security, identity management, access control, auditing and digital trust.
+| Requirement | Level | Minimum acceptance criterion (English translation) |
+|---|---|---|
+| IDN-04 — Password change and account recovery | J | Reset token expires, is single-use and does not reveal account existence. |
+| IDN-09 — MFA backup codes | P | Each backup code is usable only once; only its secure fingerprint is stored and use is recorded. |
 
-Team 7 focuses on the identity and authentication capabilities that provide a foundation for other security-sensitive platform operations.
+The team contributes to shared security and operational requirements, but does not own the entire Identity, Access or Audit subsystem. Ordinary login/logout, general MFA policy, account lifecycle and authorization infrastructure are dependencies maintained in cooperation with the responsible teams.
 
-The subsystem is designed around explicit contracts, separation of responsibilities, controlled handling of sensitive information and automated testing.
+## 2. Component documentation
 
-### 1.1 Objectives
-
-The primary objectives are:
-
-- Reliable identity and account lifecycle management.
-- Secure authentication and credential handling.
-- Controlled account recovery.
-- Multi-factor authentication and backup recovery mechanisms.
-- Security event auditing.
-- Clear integration contracts with dependent platform components.
-- Testable and maintainable implementation.
-
-### 1.2 Scope
-
-Team 7's identity-related development covers the following functional areas:
-
-| Area | Responsibility |
+| Component | Technical reference |
 |---|---|
-| Identity management | Account identity and lifecycle |
-| Authentication | Login, logout and authentication validation |
-| Account status | Account activation, suspension and status controls |
-| Password recovery | Reset token generation and validation |
-| Multi-factor authentication | Additional authentication factor support |
-| MFA backup codes | Recovery code generation, redemption and storage |
-| Security auditing | Audit contracts and events for identity operations |
-| Integration | Controlled interaction with dependent platform modules |
+| IDN-04 | [Password change and account recovery](../components/identity/IDN-04.md) |
+| IDN-09 | [MFA backup codes](../components/identity/IDN-09.md) |
 
-This table describes the functional scope. Completion and integration status must be verified against the corresponding branches, pull requests and tests.
+The component documents include responsibilities, source inventory, logical architecture, data-flow diagrams, security controls, relevant test classes, and run instructions. The [individual Git contribution register](TEAM_CONTRIBUTIONS.md) records available evidence; exact test-method evidence and final demonstrations remain open; the document does not claim formal acceptance before that evidence exists.
 
----
+## 3. Architecture and data flow
 
-## 2. System Architecture
+The platform is a modular monolith using ASP.NET Core / C#, React / TypeScript and PostgreSQL. Team 7 functionality enters through the Identity HTTP controllers in `Platform.Api`, implements recovery workflows through contracts in `Platform.Identity`, and uses the Identity persistence layer and shared session, authorization and audit facilities. The SMTP delivery adapter constitutes an external trust boundary for IDN-04. All credential validation, authorization, expiry and state changes must be server-side.
 
-SCUTUM uses a modular backend architecture with clearly separated responsibilities.
+### Existing overview diagrams (v1.0)
 
-Relevant components include:
+![SCUTUM architecture overview](diagrams/SCUTUM_ARCHITECTURE.png)
 
-- **Platform.Api:** HTTP-facing application layer.
-- **Platform.Identity:** Identity, authentication and account recovery functionality.
-- **Platform.Access:** Authorization and access policy infrastructure.
-- **Platform.Audit:** Security event contracts, validation and auditing.
-- **Persistence infrastructure:** Storage mechanisms used by individual modules.
-- **External clients:** Applications or services consuming supported APIs.
+![SCUTUM data flow overview](diagrams/SCUTUM_DATA_FLOW.png)
 
-The boundaries between modules are intended to reduce coupling and prevent security-critical responsibilities from becoming distributed across unrelated parts of the system.
+These images are retained as historical overview diagrams pending inspection and alignment with the final component boundaries. The current logical component diagrams are in the two linked component documents. Do not treat the older images as verified as-built diagrams until the KT2 diagram review is complete.
 
-### 2.1 Architecture Principles
+## 4. Reviewed implementation details
 
-The design follows these principles:
+| Property | IDN-04 | IDN-09 |
+|---|---|---|
+| Random bytes per credential | 32 | 16 |
+| Representation | 43-character unpadded Base64URL token | Four groups of eight hexadecimal characters |
+| Stored fingerprint | SHA-256, 64 uppercase hex characters | SHA-256 of uppercase-normalized code, 64 uppercase hex characters |
+| Lifecycle | 30-minute token lifetime; conditional single-use consumption in completion transaction | Ten codes per generated set; maximum thirty generation attempts; single-use consumption or revocation |
+| Persistence | `identity.password_reset_tokens` | `identity.backup_codes` |
+| DB integrity | Four CHECK constraints; unique token hash | Six CHECK constraints; unique account/hash pair |
 
-1. Separation of concerns.
-2. Explicit interfaces and contracts.
-3. Dependency injection.
-4. Server-side security validation.
-5. Least privilege.
-6. Secure handling of credentials and recovery artifacts.
-7. Predictable error handling.
-8. Automated validation of successful and unsuccessful operations.
+The generators use .NET cryptographic APIs; no custom cryptographic primitive is implemented. Raw recovery credentials are handled only as needed for delivery or validation, never as a database column in the reviewed recovery models. Avoid including credentials, hashes, passwords, session tokens or actual student data in published logs, audit evidence and demonstrations.
 
-### 2.2 Architecture Diagram
+## 5. Security and shared integration obligations
 
-The architecture diagram documents the logical components and their relationships, including the boundaries between clients, API processing, identity logic, persistence and auditing.
+The component threat-control-test-evidence tables implement the structure required by §7.1. SEC-01 through SEC-05 are particularly relevant to recovery endpoints. SEC-07 and applicable shared data-handling obligations also require verification. Shared operational requirements OPS-01 through OPS-10 must be assessed with explicit ownership and evidence; system-wide backup/restore, performance and health checks are not automatically proven by Identity regression tests. Cross-module obligations are not claimed as Team 7's independent completed features.
 
-![SCUTUM Architecture](diagrams/SCUTUM_ARCHITECTURE.png)
+Review must cover public reset response indistinguishability, expired/reused recovery credentials, hash-only persistence, unauthorized access, rate limiting, input validation, session/CSRF behavior, audit evidence, concurrency, safe failure behavior and migration compatibility. Refer to the component documents for detailed evidence candidates.
 
----
+## 6. Integration and migration record
 
-## 3. Identity and Authentication
+Known IDN-04 integration includes PRs #96, #108, #119, #481, #496, #499, #502, #576 and #589; see the contribution register for evidence and attribution limits. Known merged IDN-09 work includes API access (#612), audit integration (#616), domain validation (#617), persistence validation (#618), and database integrity (#619). PR #619 merged at `2ae9d56e`. This is a partial record; do not infer personal attribution or completeness from the list alone.
 
-### 3.1 Identity Lifecycle
+Relevant Identity migrations:
 
-Identity management maintains the relationship between a logical user identity and the account through which that identity accesses the platform.
+- `20261204202407_AddPasswordResetTokens`
+- `20261205142803_AddMfaBackupCodes`
+- `20261206042816_HardenMfaBackupCodeConstraints`
 
-Security-sensitive account states must be enforced on the server side.
+The final review must confirm the current model snapshot, actual migration application on a clean disposable database, upgrade compatibility and any required rollback procedure. Existing inconsistent historical rows must not be silently removed to make constraints pass.
 
-A disabled or suspended account must not be treated as eligible for normal authentication solely because previously issued credentials exist.
+## 7. Test evidence and KT2 acceptance
 
-### 3.2 Authentication
+Prior recorded results are retained with their scope, not aggregated as independent new test cases:
 
-Authentication establishes whether the presented credentials satisfy the applicable security requirements.
+| Evidence | Result | Scope |
+|---|---|---|
+| Earlier Audit project run (v1.0 historical record) | 211 passed, 0 failed, 17 skipped (228 discovered) | Historical development result; skipped cases were not executed |
+| Identity regression before Pavle's rebase | 1512 passed, 0 failed, 0 skipped | Earlier feature working tree |
+| Identity filtered regression after rebase, 2026-12-06 | 1528 passed, 0 failed, 0 skipped | `14cb74fb`, pre-final-main verification |
+| ACC-06 local CI investigation | Three complete runs of 63/63 passed | Two runs at `9e15bb2a`, one at `14cb74fb`; separate Team 21 scope, not IDN acceptance evidence |
 
-The intended authentication process includes:
+The final evidence register must record requirement ID, preconditions, action, expected result, test name, execution date, code revision and actual outcome (§8.1). The complete solution build and automated test runs, dependency direction review, compatibility checks and clean setup with synthetic data are required by §8.2. A passing filtered regression does not substitute for these checks.
 
-1. Receiving an authentication request.
-2. Validating the request structure.
-3. Identifying the account.
-4. Checking the account state.
-5. Validating credentials.
-6. Applying additional authentication requirements where configured.
-7. Producing a controlled authentication result.
-8. Recording relevant security events.
+## 8. Run and demonstration prerequisites
 
-The exact API routes and response contracts are defined by the implementation and must be verified during integration.
+Use [DEVELOPMENT.md](../DEVELOPMENT.md) and the checked-in configuration. Keep all real secrets outside Git; use disposable PostgreSQL databases and synthetic accounts. Restore and build from the repository root:
 
-### 3.3 Account Recovery
+```powershell
+dotnet restore backend/SecurityLab.slnx
+dotnet build backend/SecurityLab.slnx --no-restore
+dotnet test backend/Platform.Identity.Tests/Platform.Identity.Tests.csproj --no-restore
+```
 
-Account recovery must be designed to prevent unauthorized password replacement and misuse of recovery tokens.
+The targeted commands are listed in each component document. The reviewed frontend package declares `npm run build` (TypeScript checking plus Vite) and `npm test` (Vitest); it has no standalone lint or typecheck script. Verify installation prerequisites and the exact local startup, SMTP and MFA demonstration steps before issuing the final KT2 runbook. Production SMTP delivery, browser end-to-end behavior and the complete latest-main regression are not certified by this document.
 
-Required security properties include:
+## 9. Individual contribution and open acceptance work
 
-- Cryptographically secure token generation.
-- Limited token validity.
-- Controlled token consumption.
-- Validation before credential modification.
-- Protection against token disclosure.
-- Tests for invalid, expired and reused tokens.
+Each student must be able to explain their code, architecture, data flows, tests and individual contribution at KT2. Record the actual Git commits/PRs and assigned responsibilities; do not fabricate student names, IDs or test results. The [team register](TEAM_CONTRIBUTIONS.md) records confirmed commit metadata, with remaining individual evidence explicitly marked for confirmation.
 
-These are security requirements, not a claim that every property has already passed end-to-end testing.
-
----
-
-## 4. Multi-Factor Authentication
-
-Multi-factor authentication provides additional protection beyond the primary authentication mechanism.
-
-### 4.1 Backup Codes
-
-Backup codes are recovery credentials intended for situations where the normal additional authentication factor is unavailable.
-
-The security design requires:
-
-- Unpredictable code generation.
-- Secure server-side representation.
-- Protection of raw backup code values.
-- One-time redemption semantics.
-- Atomic handling of concurrent redemption attempts.
-- Controlled revocation or replacement.
-- Security auditing without disclosure of backup codes.
-
-### 4.2 Backup Code Operations
-
-The subsystem defines the following conceptual operations:
-
-| Operation | Expected behavior |
-|---|---|
-| Generate | Produce a new backup code set |
-| Redeem | Validate and consume an eligible backup code |
-| Reject | Reject an invalid or ineligible redemption attempt |
-| Revoke | Invalidate an applicable backup code set |
-
-Generation, redemption, persistence and audit capabilities may be implemented in separate development branches.
-
-Their combined behavior must be confirmed through integration testing before being considered fully operational.
-
----
-
-## 5. Audit and Security Events
-
-The audit subsystem is responsible for representing significant security outcomes in a controlled and consistent format.
-
-Four MFA backup code audit event types have been defined:
-
-| Event | Meaning |
-|---|---|
-| `auth.mfa.backup_codes.generated` | Backup codes generated |
-| `auth.mfa.backup_code.redeemed` | Backup code successfully redeemed |
-| `auth.mfa.backup_code.rejected` | Backup code redemption rejected |
-| `auth.mfa.backup_codes.revoked` | Backup codes revoked |
-
-The corresponding audit adapter uses explicit event types, outcomes and account resource references.
-
-Audit records must not contain:
-
-- Raw backup codes.
-- Passwords.
-- Authentication tokens.
-- Credential hashes.
-- Other unnecessary sensitive values.
-
-Audit contract tests and adapter tests verify event construction and permitted metadata.
-
-Persistent audit delivery and event emission from the actual MFA workflows must be confirmed separately during integration.
-
----
-
-## 6. Data Flow and Trust Boundaries
-
-The data flow model identifies how security-sensitive information moves between components.
-
-The main logical boundaries are:
-
-1. **Client to API:** Untrusted external requests enter server-controlled processing.
-2. **API to Identity:** Requests are validated and interpreted by the identity subsystem.
-3. **Identity to Persistence:** Security-sensitive records are read or updated using controlled storage operations.
-4. **Identity to Audit:** Security outcomes are converted into restricted audit events.
-5. **Identity to Access:** Authenticated identity information supports authorization decisions where applicable.
-
-### 6.1 Data Flow Diagram
-
-The diagram illustrates authentication and recovery-related processing and the transfer of relevant information between components.
-
-![SCUTUM Data Flow](diagrams/SCUTUM_DATA_FLOW.png)
-
-### 6.2 Sensitive Data Handling
-
-Authentication and recovery information must be processed according to its sensitivity.
-
-Sensitive data should be limited to the components that require it. Logs, audit payloads, diagnostic output and user-facing error messages must not reveal credential material.
-
----
-
-## 7. Threat Model
-
-The following threats are relevant to the Identity subsystem.
-
-| Threat | Security requirement |
-|---|---|
-| Credential guessing | Authentication throttling and controlled failures |
-| Account enumeration | Restrict unnecessary disclosure of account existence |
-| Reset token theft | Unpredictable, time-limited recovery tokens |
-| Recovery token reuse | Enforce token consumption rules |
-| MFA backup code guessing | Strong code generation and controlled redemption |
-| Concurrent backup code reuse | Atomic one-time consumption |
-| Unauthorized account operations | Server-side authorization and ownership checks |
-| Sensitive data leakage | Restricted logging and audit schemas |
-| Dependency misconfiguration | Dependency injection and startup validation |
-| Audit evidence loss | Explicit handling of audit write outcomes |
-
-These threats guide security implementation, code review and negative test scenarios.
-
-### 7.1 Residual Risk
-
-Residual risks include incomplete integration between independently developed modules, unavailable persistence infrastructure during tests and unverified behavior in deployment-specific configurations.
-
-Risks remain open until supported by suitable test evidence or a documented operational mitigation.
-
----
-
-## 8. Testing and Verification
-
-Team 7 follows an automated testing approach that includes:
-
-- Unit tests for domain rules and services.
-- Negative tests for invalid operations.
-- Authentication and account recovery tests.
-- Security contract validation.
-- Dependency injection verification.
-- Concurrency tests for one-time operations.
-- Integration tests where persistence or cross-module behavior is involved.
-
-### 8.1 Audit Test Evidence
-
-During development of the MFA backup code audit work, the following Audit project test result was observed:
-
-| Metric | Result |
-|---|---:|
-| Discovered tests | 228 |
-| Passed | 211 |
-| Failed | 0 |
-| Skipped | 17 |
-
-The skipped tests require additional database-related configuration and must not be represented as successfully executed.
-
-This result applies to the tested development state, not necessarily to every future merge or deployment configuration.
-
-### 8.2 Verification Criteria
-
-Each feature should have:
-
-1. Documented expected behavior.
-2. At least one successful scenario.
-3. Relevant negative scenarios.
-4. Security-focused assertions.
-5. A clear integration boundary.
-6. A reviewable pull request.
-7. Evidence of test execution.
-
----
-
-## 9. Integration Contracts
-
-The Identity subsystem interacts with other platform components through explicitly defined interfaces and data contracts.
-
-Integration must preserve:
-
-- Contract compatibility.
-- Ownership of security decisions.
-- Clear handling of authentication failures.
-- Correct resource identification.
-- Consistent audit outcomes.
-- Transactional guarantees for one-time recovery operations.
-
-The exact interfaces, API endpoints and contract versions are maintained in the corresponding implementation files and should be referenced before a release.
-
----
-
-## 10. Local Development
-
-The backend uses the .NET development environment.
-
-From the repository root, solution restoration can be initiated with:
-
-`dotnet restore backend/SecurityLab.slnx`
-
-A build can be initiated with:
-
-`dotnet build backend/SecurityLab.slnx`
-
-Individual test projects should be executed using their corresponding `.csproj` paths.
-
-Database-backed and deployment-dependent tests may require additional local configuration.
-
-Secrets, credentials, live authentication tokens and production connection strings must never be committed to version control.
-
----
-
-## 11. Security Design Decisions
-
-Important security decisions should be recorded as Architecture Decision Records (ADRs), particularly when they affect:
-
-- Credential storage.
-- Recovery token lifecycle.
-- MFA backup code storage and consumption.
-- Trust boundaries.
-- Authorization responsibility.
-- Audit data minimization.
-- Failure handling.
-- Persistence and concurrency guarantees.
-
-Every ADR should describe the decision, its rationale, security consequences and known trade-offs.
-
----
-
-## 12. Delivery and Responsibilities
-
-Each development contribution should be traceable through:
-
-- An identified feature or task.
-- A dedicated Git branch.
-- Relevant implementation changes.
-- Automated tests.
-- A pull request.
-- Code review and integration checks.
-
-Team 7 maintains the Identity subsystem's responsibilities while coordinating shared dependencies with other platform teams.
-
-A merged contract or isolated unit test does not automatically prove that the complete cross-module workflow is operational.
-
----
-
-## 13. Known Limitations and Next Steps
-
-Before final acceptance, the following require verification:
-
-- Integration of independently developed MFA backup code components.
-- Actual audit emission from production-facing MFA workflows.
-- Persistence-backed test execution.
-- Complete end-to-end authentication and recovery scenarios.
-- Deployment-specific configuration and secret management.
-- Alignment between diagrams, implementation and integrated runtime behavior.
-
-Documentation should be updated whenever implementation or security boundaries change.
-
----
-
-## 14. Conclusion
-
-Team 7's SCUTUM Identity subsystem provides the architectural foundation for reliable identity management, authentication and account recovery.
-
-Its security design emphasizes explicit contracts, data minimization, predictable behavior, modular development and testable security requirements.
-
-The final acceptance of the subsystem depends on successful integration, completed security testing and consistency between the implementation and its technical documentation.
+Open verification: authenticated password-change, generation store audit, frontend and middleware review; final diagram alignment; requirement-to-test traceability; individual contribution evidence; complete backend and frontend testing; migrations; demo flows for authenticated password change, account recovery and MFA backup codes; final documentation review. Formal acceptance remains pending until these are supported by executable evidence.

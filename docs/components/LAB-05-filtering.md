@@ -45,9 +45,7 @@ Kanonski DFD pretrage sa kombinovanim filterima nalazi se u [LAB-05-search.md](L
 
 ### Učitavanje opcija filtera
 
-Težine i tipovi dolaze iz LAB-02 enum vrednosti. Kada skladište nije konfigurisano, odgovor ima prazne oznake i `metadataAvailable: false`, uz preskakanje čitanja laboratorija i metapodataka.
-
-Dijagram ispod zadržava prethodne oznake širih skladišnih ugovora. Aktuelni servisi koriste `ILaboratoryListing` i `ILaboratoryMetadataReader`, kako je opisano u odeljku „Odgovornosti“.
+Težine i tipovi dolaze iz LAB-02 enum vrednosti. Kada nema izvora metapodataka, odgovor ima prazne oznake i `metadataAvailable: false`, uz preskakanje čitanja laboratorija i metapodataka. U `Development` okruženju bez `ConnectionStrings:Authoring` koristi se memorijski izvor metapodataka.
 
 ```mermaid
 flowchart TB
@@ -55,25 +53,29 @@ flowchart TB
   R["Klijent pretrage · odgovor"]
 
   subgraph SERVER["Serverska granica poverenja · LAB-05"]
-    P1(["P1 · Proveri identitet<br/>i laboratory.search"])
-    P3(["P3 · Utvrdi vidljivost<br/>laboratory.read i LabOpenPolicy"])
+    P1(["P1 · Proveri identitet i laboratory.search<br/>ACC-05 i lokalni LAB filter"])
+    P3(["P3 · Utvrdi vidljivost<br/>laboratory.read i LaboratoryReadAccess"])
     P7(["P7 · Prikupi dostupne oznake"])
-    P6(["P6 · Pripremi opcije filtera<br/>i prijavi dostupnost metapodataka"])
-    D1[("D1 · Laboratorije<br/>ILaboratoryRepository")]
-    D2[("D2 · LAB-02 metapodaci<br/>ILaboratoryMetadataStore")]
+    P6(["P6 · Pripremi fiksne opcije<br/>i proveri izvor metapodataka"])
+    P8(["P8 · Sastavi opcije i oblikuj HTTP odgovor"])
+    D1[("D1 · Laboratorije<br/>ILaboratoryListing")]
+    D2[("D2 · LAB-02 metapodaci<br/>ILaboratoryMetadataReader")]
 
     P1 -->|"Odobren zahtev za opcije"| P6
-    P1 -->|"Identitet pozivaoca<br/>kada je D2 konfigurisan"| P3
+    P6 -->|"Fiksne opcije i metadataAvailable<br/>bez izvora, tags = []"| P8
+    P6 -->|"Identitet pozivaoca<br/>kada postoji izvor metapodataka"| P3
     D1 -->|"Zapisi laboratorija"| P3
     P3 -->|"ID dostupnih laboratorija"| P7
     P7 -->|"ID za čitanje metapodataka"| D2
     D2 -->|"Oznake dostupnih laboratorija"| P7
-    P7 -->|"Jedinstvene sortirane oznake"| P6
+    P7 -->|"Jedinstvene sortirane oznake"| P8
+    P3 -.->|"Kvar zavisnosti ili otkazivanje"| P8
+    P7 -.->|"Kvar zavisnosti ili otkazivanje"| P8
   end
 
-  C -->|"GET /search/filters · ulaz identiteta"| P1
+  C -->|"GET /search/filters · identitet pozivaoca"| P1
   P1 -->|"401 ili 403 · odbijanje"| R
-  P6 -->|"200 · difficulties, types, tags,<br/>metadataAvailable"| R
+  P8 -->|"200 · difficulties, types, tags, metadataAvailable<br/>ili 500, 499"| R
 
   style SERVER fill:none,stroke:#64748b,stroke-dasharray:6 4
 ```

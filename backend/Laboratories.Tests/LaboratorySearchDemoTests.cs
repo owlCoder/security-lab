@@ -11,6 +11,7 @@ using Platform.Api.Modules.Laboratories.Api;
 using Platform.Api.Modules.Laboratories.Application;
 using Platform.Api.Modules.Laboratories.Domain;
 using Platform.Api.Modules.Laboratories.Infrastructure;
+using Platform.LabVisibility.Domain;
 using Platform.LabVisibility.Infrastructure.Persistence;
 
 namespace Laboratories.Tests;
@@ -19,6 +20,7 @@ namespace Laboratories.Tests;
 public sealed class LaboratorySearchDemoTests
 {
     private const string Teacher = "11111111-1111-1111-1111-111111111111:Teacher";
+    private const string Student = "22222222-2222-2222-2222-222222222222:Student";
     private static readonly Guid SearchDemoId = Guid.Parse("66666666-6666-6666-6666-666666666666");
 
     [TestCase("/api/laboratories")]
@@ -34,7 +36,7 @@ public sealed class LaboratorySearchDemoTests
         Assert.Multiple(() =>
         {
             Assert.That(result.Items.Select(item => item.Id),
-                Is.EquivalentTo(new[] { LabVisibilityDemoSeed.DraftLabId, SearchDemoId }));
+                Is.EquivalentTo(new[] { LabVisibilityDemoSeed.PublishedLabId, LabVisibilityDemoSeed.DraftLabId, SearchDemoId }));
             Assert.That(result.Items.All(item => item.Status == nameof(LabStatus.Draft)), Is.True);
             Assert.That(result.Truncated, Is.False);
             Assert.That(response.Headers.CacheControl?.NoStore, Is.True);
@@ -59,11 +61,27 @@ public sealed class LaboratorySearchDemoTests
             .Select(item => item.Id), Is.EqualTo(new[] { LabVisibilityDemoSeed.DraftLabId }));
     }
 
+    [Test]
+    public async Task EnabledDemo_StudentCanFindAndOpenThePublishedLaboratoryOnly()
+    {
+        using var factory = new DemoHostFactory(enabled: true);
+        using var client = factory.CreateClient();
+        using var response = await client.SendAsync(Request("/api/laboratories/search", Student));
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var result = (await response.Content.ReadFromJsonAsync<LaboratorySearchResponse>())!;
+        Assert.That(result.Items, Has.Count.EqualTo(1));
+        Assert.That(result.Items[0].Id, Is.EqualTo(LabVisibilityDemoSeed.PublishedLabId));
+        Assert.That(result.Items[0].Status, Is.EqualTo(nameof(LabVisibilityState.Published)));
+
+        using var opened = await client.SendAsync(Request($"/api/laboratories/{result.Items[0].Id}", Student));
+        Assert.That(opened.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+    }
+
     [TestCase(null, HttpStatusCode.Unauthorized)]
-    [TestCase("22222222-2222-2222-2222-222222222222:Student", HttpStatusCode.OK)]
     [TestCase("33333333-3333-3333-3333-333333333333:Teacher", HttpStatusCode.OK)]
     [TestCase("marko:Teacher", HttpStatusCode.OK)]
-    public async Task EnabledDemo_DoesNotExposeDraftsToOtherCallers(string? user, HttpStatusCode expected)
+    public async Task EnabledDemo_DoesNotExposeLaboratoriesToOtherCallers(string? user, HttpStatusCode expected)
     {
         using var factory = new DemoHostFactory(enabled: true);
         using var client = factory.CreateClient();
@@ -85,7 +103,7 @@ public sealed class LaboratorySearchDemoTests
     }
 
     [Test]
-    public async Task RepeatedSeed_PreservesExistingTitle_AndDoesNotCopyPublishedLabAsDraft()
+    public async Task RepeatedSeed_PreservesExistingTitle_AndDoesNotDuplicateDemoLabs()
     {
         using var factory = new DemoHostFactory(enabled: true);
         var repository = factory.Services.GetRequiredService<ILaboratoryRepository>();
@@ -99,13 +117,12 @@ public sealed class LaboratorySearchDemoTests
 
         IReadOnlyList<Laboratory> seeded = await repository.ListAsync();
         Laboratory? renamed = await repository.GetByIdAsync(existing.Id);
-        Laboratory? published = await repository.GetByIdAsync(LabVisibilityDemoSeed.PublishedLabId);
         Assert.Multiple(() =>
         {
-            Assert.That(seeded, Has.Count.EqualTo(2));
+            Assert.That(seeded.Select(laboratory => laboratory.Id),
+                Is.EquivalentTo(new[] { LabVisibilityDemoSeed.PublishedLabId, LabVisibilityDemoSeed.DraftLabId, SearchDemoId }));
             Assert.That(renamed!.Title,
                 Is.EqualTo("Locally renamed demonstration laboratory"));
-            Assert.That(published, Is.Null);
         });
     }
 
