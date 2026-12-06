@@ -3,12 +3,14 @@ using System.Text.Json;
 using NUnit.Framework;
 using Platform.LabVisibility.Application.StudentView;
 using Platform.LabVisibility.Domain;
+using Platform.LabVisibility.Infrastructure.Persistence;
+using Platform.TestSupport;
 
 namespace Platform.Tests.LabVisibility;
 
 public class LabVisibilityDomainTests
 {
-    private static LabPublicContent CreateLab(
+    private static LabVisibilityResult<LabPublicContent> TryCreateLab(
         string title = "Test laboratorija",
         string goal = "Test cilj",
         IReadOnlyList<PublicTask>? tasks = null)
@@ -22,23 +24,32 @@ public class LabVisibilityDomainTests
             goal,
             tasks ?? new[]
             {
-                new PublicTask("T1", 1, "Prvo pitanje", new[] { "A", "B" }),
-                new PublicTask("T2", 2, "Drugo pitanje", Array.Empty<string>())
+                TestLabs.NewTask("T1", 1, "Prvo pitanje", new[] { "A", "B" }),
+                TestLabs.NewTask("T2", 2, "Drugo pitanje", Array.Empty<string>())
             });
     }
+
+    private static LabPublicContent CreateLab(
+        string title = "Test laboratorija",
+        string goal = "Test cilj",
+        IReadOnlyList<PublicTask>? tasks = null) =>
+        TryCreateLab(title, goal, tasks).RequireSuccess();
+
+    private static void AssertFailure<T>(LabVisibilityResult<T> result, string code) =>
+        Assert.That(result, Is.EqualTo(new LabVisibilityResult<T>.Failure(code)));
 
     [TestCase("")]
     [TestCase("   ")]
     public void CreateLab_EmptyTitle_IsRejected(string title)
     {
-        Assert.Throws<ArgumentException>(() => CreateLab(title: title));
+        AssertFailure(TryCreateLab(title: title), LabVisibilityErrorCodes.MissingTitle);
     }
 
     [TestCase("")]
     [TestCase("   ")]
     public void CreateLab_EmptyGoal_IsRejected(string goal)
     {
-        Assert.Throws<ArgumentException>(() => CreateLab(goal: goal));
+        AssertFailure(TryCreateLab(goal: goal), LabVisibilityErrorCodes.MissingGoal);
     }
 
     [Test]
@@ -46,11 +57,11 @@ public class LabVisibilityDomainTests
     {
         var tasks = new[]
         {
-            new PublicTask("T1", 1, "Prvo pitanje", Array.Empty<string>()),
-            new PublicTask("T1", 2, "Drugo pitanje", Array.Empty<string>())
+            TestLabs.NewTask("T1", 1, "Prvo pitanje", Array.Empty<string>()),
+            TestLabs.NewTask("T1", 2, "Drugo pitanje", Array.Empty<string>())
         };
 
-        Assert.Throws<ArgumentException>(() => CreateLab(tasks: tasks));
+        AssertFailure(TryCreateLab(tasks: tasks), LabVisibilityErrorCodes.DuplicateTaskId);
     }
 
     [Test]
@@ -58,9 +69,9 @@ public class LabVisibilityDomainTests
     {
         var tasks = new[]
         {
-            new PublicTask("T3", 2, "Treće pitanje", Array.Empty<string>()),
-            new PublicTask("T2", 1, "Drugo pitanje", Array.Empty<string>()),
-            new PublicTask("T1", 1, "Prvo pitanje", Array.Empty<string>())
+            TestLabs.NewTask("T3", 2, "Treće pitanje", Array.Empty<string>()),
+            TestLabs.NewTask("T2", 1, "Drugo pitanje", Array.Empty<string>()),
+            TestLabs.NewTask("T1", 1, "Prvo pitanje", Array.Empty<string>())
         };
 
         var first = CreateLab(tasks: tasks);
@@ -81,7 +92,7 @@ public class LabVisibilityDomainTests
         var options = new List<string> { "A", "B" };
         var tasks = new List<PublicTask>
         {
-            new PublicTask("T1", 1, "Pitanje", options)
+            TestLabs.NewTask("T1", 1, "Pitanje", options)
         };
 
         var content = CreateLab(tasks: tasks);
@@ -100,9 +111,9 @@ public class LabVisibilityDomainTests
 
         var key = EvaluatorKey.Create(content, new[]
         {
-            new TaskAnswerKey("T2", "Drugi odgovor"),
-            new TaskAnswerKey("T1", "Prvi odgovor")
-        });
+            TestLabs.NewAnswer("T2", "Drugi odgovor"),
+            TestLabs.NewAnswer("T1", "Prvi odgovor")
+        }).RequireSuccess();
 
         Assert.That(key.LabId, Is.EqualTo(content.LabId));
         Assert.That(
@@ -117,11 +128,12 @@ public class LabVisibilityDomainTests
     {
         var content = CreateLab();
 
-        Assert.Throws<ArgumentException>(() =>
+        AssertFailure(
             EvaluatorKey.Create(content, new[]
             {
-                new TaskAnswerKey("T1", "Odgovor")
-            }));
+                TestLabs.NewAnswer("T1", "Odgovor")
+            }),
+            LabVisibilityErrorCodes.MissingTask);
     }
 
     [Test]
@@ -129,12 +141,13 @@ public class LabVisibilityDomainTests
     {
         var content = CreateLab();
 
-        Assert.Throws<ArgumentException>(() =>
+        AssertFailure(
             EvaluatorKey.Create(content, new[]
             {
-                new TaskAnswerKey("T1", "Prvi odgovor"),
-                new TaskAnswerKey("T3", "Nepoznat zadatak")
-            }));
+                TestLabs.NewAnswer("T1", "Prvi odgovor"),
+                TestLabs.NewAnswer("T3", "Nepoznat zadatak")
+            }),
+            LabVisibilityErrorCodes.UnknownTask);
     }
 
     [Test]
@@ -142,13 +155,14 @@ public class LabVisibilityDomainTests
     {
         var content = CreateLab();
 
-        Assert.Throws<ArgumentException>(() =>
+        AssertFailure(
             EvaluatorKey.Create(content, new[]
             {
-                new TaskAnswerKey("T1", "Prvi odgovor"),
-                new TaskAnswerKey("T1", "Duplikat"),
-                new TaskAnswerKey("T2", "Drugi odgovor")
-            }));
+                TestLabs.NewAnswer("T1", "Prvi odgovor"),
+                TestLabs.NewAnswer("T1", "Duplikat"),
+                TestLabs.NewAnswer("T2", "Drugi odgovor")
+            }),
+            LabVisibilityErrorCodes.DuplicateTask);
     }
 
     [Test]
@@ -156,11 +170,11 @@ public class LabVisibilityDomainTests
     {
         var answers = new List<TaskAnswerKey>
         {
-            new TaskAnswerKey("T1", "Prvi odgovor"),
-            new TaskAnswerKey("T2", "Drugi odgovor")
+            TestLabs.NewAnswer("T1", "Prvi odgovor"),
+            TestLabs.NewAnswer("T2", "Drugi odgovor")
         };
 
-        var key = EvaluatorKey.Create(CreateLab(), answers);
+        var key = EvaluatorKey.Create(CreateLab(), answers).RequireSuccess();
 
         answers.Clear();
 
@@ -171,7 +185,7 @@ public class LabVisibilityDomainTests
     public void Answer_AtLengthLimit_IsAccepted()
     {
         var value = new string('x', TaskAnswerKey.MaxExpectedAnswerLength);
-        var answer = new TaskAnswerKey("T1", value);
+        var answer = TaskAnswerKey.Create("T1", value).RequireSuccess();
 
         Assert.That(answer.ExpectedAnswer, Is.EqualTo(value));
     }
@@ -182,21 +196,22 @@ public class LabVisibilityDomainTests
         const string marker = "secret-marker";
         var value = marker.PadRight(TaskAnswerKey.MaxExpectedAnswerLength + 1, 'x');
 
-        var error = Assert.Throws<ArgumentException>(() => new TaskAnswerKey("T1", value));
+        var result = TaskAnswerKey.Create("T1", value);
 
-        Assert.That(error!.Message, Does.Not.Contain(marker));
+        AssertFailure(result, LabVisibilityErrorCodes.AnswerTooLong);
+        Assert.That(result.ToString(), Does.Not.Contain(marker));
     }
 
     [Test]
     public void ToString_DoesNotExposeAnswers()
     {
         const string secret = "SECRET-ANSWER-4729";
-        var answer = new TaskAnswerKey("T1", secret);
+        var answer = TestLabs.NewAnswer("T1", secret);
         var key = EvaluatorKey.Create(CreateLab(), new[]
         {
             answer,
-            new TaskAnswerKey("T2", "Drugi tajni odgovor")
-        });
+            TestLabs.NewAnswer("T2", "Drugi tajni odgovor")
+        }).RequireSuccess();
 
         Assert.That(answer.ToString(), Does.Contain("[REDACTED]"));
         Assert.That(answer.ToString(), Does.Not.Contain(secret));
@@ -210,7 +225,7 @@ public class LabVisibilityDomainTests
     {
         var content = CreateLab();
 
-        var view = StudentViewProjector.Project(content);
+        var view = StudentViewProjector.Project(content).RequireSuccess();
 
         Assert.That(view.LabId, Is.EqualTo(content.LabId));
         Assert.That(view.Title, Is.EqualTo(content.Title));
@@ -270,9 +285,47 @@ public class LabVisibilityDomainTests
     }
 
     [Test]
+    public void EvaluatorKeyJson_OmitsAnswersFromDomainObjectsAndDatabaseRow()
+    {
+        const string secret = "B09_PRIVATE_ANSWER_MARKER";
+        var lab = CreateLab();
+        var answer = TestLabs.NewAnswer("T1", secret);
+        var key = EvaluatorKey.Create(lab, new[]
+        {
+            answer,
+            TestLabs.NewAnswer("T2", secret)
+        }).RequireSuccess();
+
+        var row = new EvaluatorKeyRow
+        {
+            LabId = lab.LabId,
+            TaskId = answer.TaskId,
+            ExpectedAnswer = secret
+        };
+
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var keyJson = JsonSerializer.SerializeToElement(key, options);
+        var answerJson = JsonSerializer.SerializeToElement(answer, options);
+        var rowJson = JsonSerializer.SerializeToElement(row, options);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(keyJson.EnumerateObject().Select(p => p.Name),
+                Is.EquivalentTo(new[] { "labId" }));
+            Assert.That(answerJson.EnumerateObject().Select(p => p.Name),
+                Is.EquivalentTo(new[] { "taskId" }));
+            Assert.That(rowJson.EnumerateObject().Select(p => p.Name),
+                Is.EquivalentTo(new[] { "labId", "taskId" }));
+
+            foreach (var json in new[] { keyJson, answerJson, rowJson })
+                Assert.That(json.GetRawText(), Does.Not.Contain(secret));
+        });
+    }
+
+    [Test]
     public void StudentView_JsonContainsOnlyPublicData()
     {
-        var view = StudentViewProjector.Project(CreateLab());
+        var view = StudentViewProjector.Project(CreateLab()).RequireSuccess();
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(view));
 
         Assert.That(
@@ -290,7 +343,9 @@ public class LabVisibilityDomainTests
     [Test]
     public void Project_NullContent_IsRejected()
     {
-        Assert.Throws<ArgumentNullException>(() =>
-            StudentViewProjector.Project(null!));
+        var result = StudentViewProjector.Project(null);
+
+        Assert.That(result, Is.EqualTo(
+            new LabVisibilityResult<StudentLabView>.Failure(LabVisibilityErrorCodes.LabNotFound)));
     }
 }

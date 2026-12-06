@@ -18,5 +18,14 @@ public enum FederatedLoginOutcome
     NoMatchingAccount,
 
     /// <summary>The account already has a different identity from the same issuer.</summary>
-    AccountAlreadyLinked
+    AccountAlreadyLinked,
+
+    /// <summary>IDN-03: the account is blocked or archived, so no new link is stored for it.</summary>
+    AccountInactive,
+
+    /// <summary>
+    /// The account is not a Student account and this (issuer, subject) was not approved in advance.
+    /// A verified e-mail alone is not enough to link a privileged account; nothing is stored.
+    /// </summary>
+    PrivilegedLinkRequiresApproval
 }

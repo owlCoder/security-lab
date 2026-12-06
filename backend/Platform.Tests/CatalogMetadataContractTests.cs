@@ -25,6 +25,7 @@ using System.Threading.Tasks;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Models.Sessions;
 using Platform.Identity.Services.Sessions;
+using Platform.TestSupport;
 
 namespace Platform.Tests;
 
@@ -36,8 +37,23 @@ public sealed class CatalogMetadataContractTests
     private static readonly Guid CourseId =
         Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 
-    [Test]
-    public async Task Detail_ReturnsDifficultyAndTypeAsEnumStrings()
+    private static readonly Guid StudentId =
+        Guid.Parse("22222222-2222-2222-2222-222222222222");
+
+    [TestCase(CourseRole.Teacher, true, LabVisibilityState.Published, false)]
+    [TestCase(CourseRole.Teacher, false, LabVisibilityState.Published, false)]
+    [TestCase(CourseRole.Student, true, LabVisibilityState.Published, false)]
+    [TestCase(CourseRole.Student, false, LabVisibilityState.Published, false)]
+    [TestCase(CourseRole.Teacher, true, LabVisibilityState.Draft, false)]
+    [TestCase(CourseRole.Teacher, false, LabVisibilityState.Draft, false)]
+    [TestCase(CourseRole.Student, true, LabVisibilityState.Draft, false)]
+    [TestCase(CourseRole.Student, false, LabVisibilityState.Draft, false)]
+    [TestCase(CourseRole.Student, false, LabVisibilityState.Published, true)]
+    [TestCase(CourseRole.Teacher, false, LabVisibilityState.Published, true)]
+    [TestCase(CourseRole.None, true, LabVisibilityState.Published, false)]
+    [TestCase(CourseRole.None, false, LabVisibilityState.Published, false)]
+    public async Task Catalog_PreservesAllMetadataAndAccessRules(
+        CourseRole role, bool list, LabVisibilityState state, bool missing)
     {
         using var factory = new WebApplicationFactory<Program>()
             .WithWebHostBuilder(builder =>
@@ -75,7 +91,7 @@ public sealed class CatalogMetadataContractTests
                 });
             });
 
-        var lab = new Laboratory(CourseId, "Contract test lab", TeacherId);
+        var lab = Laboratory.Create(CourseId, "Contract test lab", TeacherId).Laboratory!;
 
         await factory.Services
             .GetRequiredService<ILaboratoryRepository>()
@@ -84,54 +100,74 @@ public sealed class CatalogMetadataContractTests
         await factory.Services
             .GetRequiredService<ILaboratoryMetadataStore>()
             .SaveAsync(
-                new LaboratoryMetadata(
+                LaboratoryMetadata.Create(
                     lab.Id,
                     "Provera API ugovora",
                     LaboratoryDifficulty.Hard,
                     LaboratoryType.MfaAndSessions,
-                    new[] { "contract-test" }));
+
+                new[] { "contract-test", "mfa" }).Value!);
 
         factory.Services
             .GetRequiredService<InMemoryLabPublicContentReader>()
             .Save(
-                LabPublicContent.Create(
+                TestLabs.NewLab(
                     lab.Id,
                     CourseId,
                     TeacherId,
-                    LabVisibilityState.Draft,
+                    state,
                     lab.Title,
-                    "Provera API ugovora",
+                    "Public content goal differs from stored metadata",
                     Array.Empty<PublicTask>()));
 
+        var userId = role == CourseRole.Teacher ? TeacherId : StudentId;
         factory.Services
             .GetRequiredService<InMemoryCourseMembership>()
-            .Set(CourseId, TeacherId, CourseRole.Teacher);
+            .Set(CourseId, userId, role);
 
         using var client = factory.CreateClient();
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
-            $"/api/catalog/{lab.Id:D}");
+            list ? "/api/catalog/" : $"/api/catalog/{(missing ? Guid.NewGuid() : lab.Id):D}");
 
         request.Headers.Add(
             "Cookie",
-            $"{SessionCookie.Name}={TeacherId:D}");
+            $"{SessionCookie.Name}={userId:D}");
 
         using var response = await client.SendAsync(request);
+
+        // Expected results are explicit, independent of the production visibility policy.
+        var visible = role == CourseRole.Teacher ||
+            (role == CourseRole.Student && state == LabVisibilityState.Published);
+        if (!list && (missing || !visible))
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            return;
+        }
 
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
 
         using var json = JsonDocument.Parse(
             await response.Content.ReadAsStringAsync());
 
+        var item = json.RootElement;
+        if (list)
+        {
+            Assert.That(item.GetArrayLength(), Is.EqualTo(visible ? 1 : 0));
+            if (!visible)
+                return;
+            item = item[0];
+        }
+
         Assert.Multiple(() =>
         {
-            Assert.That(
-                json.RootElement.GetProperty("difficulty").GetString(),
-                Is.EqualTo("Hard"));
-
-            Assert.That(
-                json.RootElement.GetProperty("type").GetString(),
-                Is.EqualTo("MfaAndSessions"));
+            Assert.That(item.GetProperty("id").GetGuid(), Is.EqualTo(lab.Id));
+            Assert.That(item.GetProperty("title").GetString(), Is.EqualTo("Contract test lab"));
+            Assert.That(item.GetProperty("objective").GetString(), Is.EqualTo("Provera API ugovora"));
+            Assert.That(item.GetProperty("difficulty").GetString(), Is.EqualTo("Hard"));
+            Assert.That(item.GetProperty("type").GetString(), Is.EqualTo("MfaAndSessions"));
+            Assert.That(item.GetProperty("tags").EnumerateArray().Select(tag => tag.GetString()),
+                Is.EqualTo(new[] { "contract-test", "mfa" }));
         });
     }
 
@@ -148,12 +184,15 @@ public sealed class CatalogMetadataContractTests
             return Task.FromResult(value);
         }
 
-        public Task SaveAsync(
+        public Task<MetadataWriteResult> SaveAsync(
             LaboratoryMetadata value,
             CancellationToken ct = default)
         {
             metadata[value.LaboratoryId] = value;
-            return Task.CompletedTask;
+
+            return Task.FromResult(
+                new MetadataWriteResult(
+                    MetadataWriteStatus.Success));
         }
     }
 
@@ -164,10 +203,10 @@ public sealed class CatalogMetadataContractTests
             CancellationToken ct = default)
         {
             ValidateSession? session =
-                token == TeacherId.ToString("D")
+                token == TeacherId.ToString("D") || token == StudentId.ToString("D")
                     ? new ValidateSession(
                         Guid.NewGuid(),
-                        TeacherId,
+                        token == TeacherId.ToString("D") ? TeacherId : StudentId,
                         AuthLevel.Active)
                     : null;
 
@@ -199,7 +238,7 @@ public sealed class CatalogMetadataContractTests
             CancellationToken cancellationToken = default)
         {
             AccountSnapshot? account =
-                accountId == TeacherId
+                accountId == TeacherId || accountId == StudentId
                     ? new AccountSnapshot(accountId, AccountStatus.Active)
                     : null;
 

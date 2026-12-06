@@ -41,7 +41,8 @@ public static class AuditEventCatalog
             "no_valid_enrollment",
             "already_enabled",
             "invalid_enrollment",
-            "session_inactive"))));
+            "session_inactive",
+            "session_rotation_failed"))));
     private static readonly AuditDetailField MfaVerifiedReasonCode = new(
         AuditDetailFormat.Code,
         new[] { AuditOutcome.Denied, AuditOutcome.Failure }.ToFrozenSet(),
@@ -51,6 +52,8 @@ public static class AuditEventCatalog
             (AuditOutcome.Denied, Codes("attempt_limit"))));
     private static readonly IReadOnlySet<string> RevocationCauses =
         Codes("user_request", "mfa_attempts_exceeded");
+    private static readonly IReadOnlySet<string> SuccessfulRevocationCauses =
+        Codes("user_request", "mfa_attempts_exceeded", "mfa_policy");
 
     // Privileged changes: denied for an anonymous caller too, failed only for an authenticated one.
     private static readonly IReadOnlyDictionary<AuditOutcome, IReadOnlySet<AuditActorKind>> PrivilegedChange =
@@ -58,6 +61,12 @@ public static class AuditEventCatalog
             (AuditOutcome.Success, User),
             (AuditOutcome.Denied, UserOrAnonymous),
             (AuditOutcome.Failure, User));
+
+    private static readonly IReadOnlySet<AuditOutcome> SuccessOnly =
+        new[] { AuditOutcome.Success }.ToFrozenSet();
+
+    private static readonly IReadOnlySet<AuditOutcome> FailureOnly =
+        new[] { AuditOutcome.Failure }.ToFrozenSet();
 
     public static IReadOnlyDictionary<string, AuditEventSchema> Schemas { get; } = new[]
     {
@@ -156,7 +165,8 @@ public static class AuditEventCatalog
 
         new AuditEventSchema(
             AuditEventTypes.AuthSessionRevoked,
-            Outcomes((AuditOutcome.Success, User), (AuditOutcome.Failure, User)),
+            Outcomes((AuditOutcome.Success, Kinds(AuditActorKind.User, AuditActorKind.Service)),
+                (AuditOutcome.Failure, User)),
             AuditPresence.Forbidden,
             AuditPresence.Required,
             AuditResourceTypes.Account,
@@ -164,7 +174,7 @@ public static class AuditEventCatalog
                 ("revocationCause", new AuditDetailField(
                     AuditDetailFormat.Code,
                     AllowedValuesByOutcome: ValuesByOutcome(
-                        (AuditOutcome.Success, RevocationCauses),
+                        (AuditOutcome.Success, SuccessfulRevocationCauses),
                         (AuditOutcome.Failure, RevocationCauses)))),
                 ("revokedHandle", new AuditDetailField(AuditDetailFormat.Uuid)),
                 ("reasonCode", FailureReasonCode))),
@@ -179,6 +189,39 @@ public static class AuditEventCatalog
                 ("oldStatus", new AuditDetailField(AuditDetailFormat.AccountStatus)),
                 ("newStatus", new AuditDetailField(AuditDetailFormat.AccountStatus)),
                 ("reasonCode", ReasonCode))),
+
+        // IDN-01: administrator creates an account. Success names the new account; a refusal (invalid input,
+        // e-mail taken) has no account, so the resource is optional. The e-mail is never recorded (AUD-03).
+        new AuditEventSchema(
+            AuditEventTypes.AccountCreated,
+            PrivilegedChange,
+            AuditPresence.Forbidden,
+            AuditPresence.Optional,
+            AuditResourceTypes.Account,
+            Fields(
+                ("reasonCode", new AuditDetailField(
+                    AuditDetailFormat.Code,
+                    new[] { AuditOutcome.Failure }.ToFrozenSet(),
+                    new[] { AuditOutcome.Failure }.ToFrozenSet(),
+                    ValuesByOutcome((AuditOutcome.Failure, Codes("invalid_email", "weak_password", "identifier_taken"))))))),
+
+        // IDN-05: a committed password lockout transition delivered from durable Identity storage.
+        new AuditEventSchema(
+            AuditEventTypes.AccountLocked,
+            Outcomes((AuditOutcome.Success, Service)),
+            AuditPresence.Forbidden,
+            AuditPresence.Required,
+            AuditResourceTypes.Account,
+            Fields(
+                ("lockoutKind", new AuditDetailField(AuditDetailFormat.Code,
+                    AllowedValuesByOutcome: ValuesByOutcome((AuditOutcome.Success, Codes("password"))))),
+                ("lockoutStartedAt", new AuditDetailField(AuditDetailFormat.UtcTimestamp)),
+                ("lockoutEnd", new AuditDetailField(AuditDetailFormat.UtcTimestamp))),
+            new[] { "lockoutKind", "lockoutStartedAt", "lockoutEnd" }.ToFrozenSet())
+        {
+            ResourceIdFormat = AuditDetailFormat.Uuid,
+            RequiresEventId = true
+        },
 
         // IDN-05: administrator unlock. lockoutEnd is the lockout end that was cleared.
         new AuditEventSchema(
@@ -208,6 +251,12 @@ public static class AuditEventCatalog
             Fields(
                 ("trigger", new AuditDetailField(AuditDetailFormat.Code)),
                 ("reasonCode", ReasonCode))),
+
+        CourseChange(AuditEventTypes.CourseCreated, AuditResourceTypes.Course, createsResource: true),
+        CourseChange(AuditEventTypes.CourseArchived, AuditResourceTypes.Course),
+        CourseChange(AuditEventTypes.CourseGroupCreated, AuditResourceTypes.Group, createsResource: true),
+        GroupMemberChange(AuditEventTypes.CourseGroupMemberAdded),
+        GroupMemberChange(AuditEventTypes.CourseGroupMemberRemoved),
 
         new AuditEventSchema(
             AuditEventTypes.CourseMemberRoleChanged,
@@ -275,6 +324,79 @@ public static class AuditEventCatalog
                 ("reasonCode", ReasonCode)),
             new[] { "action", "laboratoryId" }.ToFrozenSet(StringComparer.Ordinal)),
 
+        // ASN-06 (Team 15): an instructor gives one student a later deadline. Success is written by
+        // IDeadlineExtensionStore through ITransactionalAuditWriter, in the transaction of the new deadline (D3).
+        // A refusal is access.denied (asn06.forbidden), so this type has no Denied outcome (one record per refusal).
+        // The resource is the student's account (UUID), required on Success; a Failure may have no valid student.
+        new AuditEventSchema(
+            AuditEventTypes.AssignmentDeadlineExtended,
+            Outcomes((AuditOutcome.Success, User), (AuditOutcome.Failure, User)),
+            AuditPresence.Required,
+            AuditPresence.Optional,
+            AuditResourceTypes.Account,
+            Fields(
+                ("assignmentId", new AuditDetailField(AuditDetailFormat.Uuid)),
+                ("previousDueAt", new AuditDetailField(
+                    AuditDetailFormat.UtcTimestamp,
+                    RequiredForOutcomes: SuccessOnly)),
+                ("newDueAt", new AuditDetailField(
+                    AuditDetailFormat.UtcTimestamp,
+                    RequiredForOutcomes: SuccessOnly)),
+                ("reasonCode", new AuditDetailField(
+                    AuditDetailFormat.Code,
+                    FailureOnly,
+                    FailureOnly,
+                    ValuesByOutcome((AuditOutcome.Failure, Codes(
+                        "invalid_student",
+                        "archived",
+                        "not_enrolled",
+                        "invalid_deadline",
+                        "save_failed",
+                        "storage_unavailable")))))),
+            new[] { "assignmentId" }.ToFrozenSet(StringComparer.Ordinal))
+        {
+            RequiredResourceForOutcomes = SuccessOnly,
+            ResourceIdFormat = AuditDetailFormat.Uuid
+        },
+
+        // ASN-04 (Team 15): a student starts an attempt. The resource is the new attempt (UUID), required on
+        // Success. A refusal, including the attempt limit, is access.denied (asn04.forbidden, asn04.attempt_limit).
+        new AuditEventSchema(
+            AuditEventTypes.AssignmentAttemptStarted,
+            Outcomes((AuditOutcome.Success, User), (AuditOutcome.Failure, User)),
+            AuditPresence.Required,
+            AuditPresence.Optional,
+            AuditResourceTypes.Attempt,
+            Fields(
+                ("assignmentId", new AuditDetailField(AuditDetailFormat.Uuid)),
+                ("reasonCode", new AuditDetailField(
+                    AuditDetailFormat.Code,
+                    FailureOnly,
+                    FailureOnly,
+                    ValuesByOutcome((AuditOutcome.Failure, Codes("not_available", "storage_unavailable")))))),
+            new[] { "assignmentId" }.ToFrozenSet(StringComparer.Ordinal))
+        {
+            RequiredResourceForOutcomes = SuccessOnly,
+            ResourceIdFormat = AuditDetailFormat.Uuid
+        },
+
+        new AuditEventSchema(
+            AuditEventTypes.ResultsSensitiveAccessed,
+            Outcomes((AuditOutcome.Success, User)),
+            AuditPresence.Required,
+            AuditPresence.Required,
+            AuditResourceTypes.Attempt,
+            Fields(
+                ("grantId", new AuditDetailField(AuditDetailFormat.Uuid)),
+                ("policyId", new AuditDetailField(AuditDetailFormat.PolicyId)),
+                ("policyVersion", new AuditDetailField(AuditDetailFormat.PolicyVersion))),
+            new[] { "grantId", "policyId", "policyVersion" }.ToFrozenSet(StringComparer.Ordinal))
+        {
+            ResourceIdFormat = AuditDetailFormat.Uuid
+        },
+
+        LaboratoryMutation(AuditEventTypes.LaboratoryCreated),
+        LaboratoryMutation(AuditEventTypes.LaboratoryRenamed),
         Revision(AuditEventTypes.RevisionSubmitted),
         Revision(AuditEventTypes.RevisionApproved),
         Revision(AuditEventTypes.RevisionReturned),
@@ -285,6 +407,44 @@ public static class AuditEventCatalog
         schema = null;
         return eventType is not null && Schemas.TryGetValue(eventType, out schema);
     }
+
+    private static AuditEventSchema CourseChange(string eventType, string resourceType, bool createsResource = false) =>
+        new(eventType,
+            PrivilegedChange,
+            AuditPresence.Required,
+            createsResource ? AuditPresence.Optional : AuditPresence.Required,
+            resourceType,
+            Fields(("reasonCode", ReasonCode)))
+        {
+            RequiredResourceForOutcomes = createsResource ? SuccessOnly : null,
+            ResourceIdFormat = AuditDetailFormat.Uuid
+        };
+
+    private static AuditEventSchema GroupMemberChange(string eventType) =>
+        CourseChange(eventType, AuditResourceTypes.Account) with
+        {
+            Details = Fields(
+                ("groupId", new AuditDetailField(AuditDetailFormat.Uuid)),
+                ("reasonCode", ReasonCode)),
+            RequiredDetails = new[] { "groupId" }.ToFrozenSet(StringComparer.Ordinal)
+        };
+
+    private static AuditEventSchema LaboratoryMutation(string eventType) => new(
+        eventType,
+        Outcomes((AuditOutcome.Success, User), (AuditOutcome.Denied, UserOrAnonymous),
+            (AuditOutcome.Failure, User)),
+        AuditPresence.Optional,
+        AuditPresence.Forbidden,
+        null,
+        Fields(
+            ("laboratoryId", new AuditDetailField(AuditDetailFormat.Uuid,
+                RequiredForOutcomes: new[] { AuditOutcome.Success }.ToFrozenSet())),
+            ("reasonCode", new AuditDetailField(AuditDetailFormat.Code,
+                new[] { AuditOutcome.Denied, AuditOutcome.Failure }.ToFrozenSet(),
+                new[] { AuditOutcome.Denied, AuditOutcome.Failure }.ToFrozenSet(),
+                ValuesByOutcome(
+                    (AuditOutcome.Denied, Codes("unauthenticated", "access_denied")),
+                    (AuditOutcome.Failure, Codes("invalid_title", "invalid_course", "not_found", "storage_failed")))))));
 
     private static AuditEventSchema Delegation(string eventType) => new(
         eventType,

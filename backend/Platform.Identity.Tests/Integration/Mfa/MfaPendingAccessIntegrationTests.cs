@@ -1,5 +1,4 @@
 using System.Net;
-using Platform.Api.Services.Identity;
 using Platform.Identity.Enums;
 using Platform.Identity.Tests.Helpers;
 using Platform.Identity.Services.Sessions;
@@ -8,7 +7,8 @@ namespace Platform.Identity.Tests.Integration.Mfa;
 
 [TestFixture]
 [Category("US-19")]
-public sealed class MfaPendingAccessIntegrationTests : IntegrationTestBase
+[NonParallelizable]
+public sealed class MfaPendingAccessIntegrationTests : MfaIntegrationTestBase
 {
     [TestCase("/api/auth/me")]
     [TestCase("/api/auth/sessions")]
@@ -67,6 +67,7 @@ public sealed class MfaPendingAccessIntegrationTests : IntegrationTestBase
         // Arrange
         var admin = await UserTestData.AddAsync(
             Factory, "mfa-active-admin@example.com", "Password123!", role: AccountRole.Administrator);
+        await MfaTestData.AddEnabledAsync(Factory, admin.Id, "JBSWY3DPEHPK3PXP");
         var issued = await SessionTestData.CreateAsync(Factory, admin.Id, AuthLevel.Active);
         Client.DefaultRequestHeaders.Add("Cookie", $"{SessionCookie.Name}={issued.RawToken}");
 

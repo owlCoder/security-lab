@@ -11,9 +11,9 @@ namespace Platform.Authoring.Composition;
 public static class AuthoringServiceCollectionExtensions
 {
     /// <summary>
-    /// Everything here is a singleton because every dependency is
-    /// stateless or in-memory. When the PostgreSQL repository arrives, the services that use it
-    /// become scoped (see docs/components/audit/DI-GUIDELINES.md).
+    /// The stateless pieces are singletons. <see cref="DraftService"/> is scoped because it uses
+    /// <see cref="ILaboratoryDirectory"/>, which the host implements over the (possibly scoped) laboratory repository
+    /// and course membership; the host must register that port (see docs/components/audit/DI-GUIDELINES.md).
     /// </summary>
     public static IServiceCollection AddAuthoring(this IServiceCollection services)
     {
@@ -23,7 +23,7 @@ public static class AuthoringServiceCollectionExtensions
         services.AddSingleton<IDraftRepository, InMemoryDraftStore>();
         services.AddSingleton<IAuthorDirectory, ConfigAuthorDirectory>();
         services.AddSingleton<IAuthoringAccess, DirectoryAuthoringAccess>();
-        services.AddSingleton<DraftService>();
+        services.AddScoped<DraftService>();
         services.AddSingleton<TemplateCatalogService>();
 
         return services;
@@ -38,8 +38,13 @@ public static class AuthoringServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         foreach(var action in AuthoringActions.All)
         {
-            var isCopy = action == AuthoringActions.TemplateCopy;
-            services.AddAccessAction<AuthoringAuthorPolicy>(new ActionDefinition(action, isCopy ? ActionScope.Course : ActionScope.Authenticated, isCopy ? AuthoringActions.TemplateResourceType : null, false));
+            //reading a draft and copying a template target a concrete resource
+            var resourceType = action switch
+            {
+                AuthoringActions.TemplateCopy => AuthoringActions.TemplateResourceType, AuthoringActions.DraftRead or AuthoringActions.DraftResourceType => AuthoringActions.DraftResourceType, _ => null
+            };
+
+            services.AddAccessAction<AuthoringAuthorPolicy>(new ActionDefinition(action, resourceType is null ? ActionScope.Authenticated : ActionScope.Course, resourceType, false));
         }
 
         return services;

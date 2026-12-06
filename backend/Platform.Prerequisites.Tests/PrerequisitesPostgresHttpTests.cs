@@ -3,14 +3,18 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Platform.Identity.Testing;
 using Platform.Api.Modules.Laboratories.Application;
 using Platform.Api.Modules.Laboratories.Domain;
 using Platform.LaboratoryPersistence.Infrastructure.Persistence;
 using Testcontainers.PostgreSql;
+using Platform.LabVisibility.Infrastructure.Membership;
+using LabVisibilityCourseRole = Platform.LabVisibility.Contracts.CourseRole;
 
 namespace Platform.Prerequisites.Tests;
 
@@ -38,6 +42,11 @@ public class PrerequisitesPostgresHttpTests
             {
                 builder.UseEnvironment("Development");
 
+                builder.ConfigureTestServices(services =>
+                {
+                    PrerequisiteSessionTestSupport.Register(services, authorId);
+                });
+
                 builder.UseSetting(
                     "ConnectionStrings:Authoring",
                     database.GetConnectionString());
@@ -50,26 +59,23 @@ public class PrerequisitesPostgresHttpTests
                             ["ConnectionStrings:Authoring"] =
                                 database.GetConnectionString(),
 
-                            ["Identity:DevSubjectId"] =
-                                authorId.ToString(),
-
                             ["Authoring:AuthorAccountIds:0"] =
                                 authorId.ToString()
                         });
                 });
             });
 
-        var laboratory = new Laboratory(
+        var laboratory = Laboratory.Create(
             Guid.NewGuid(),
             "Laboratory A",
             authorId,
-            TimeProvider.System);
+            TimeProvider.System).Laboratory!;
 
-        var requiredLaboratory = new Laboratory(
+        var requiredLaboratory = Laboratory.Create(
             Guid.NewGuid(),
             "Required Laboratory",
             authorId,
-            TimeProvider.System);
+            TimeProvider.System).Laboratory!;
 
         using (var scope = factory.Services.CreateScope())
         {
@@ -83,9 +89,18 @@ public class PrerequisitesPostgresHttpTests
 
             await laboratories.AddAsync(laboratory);
             await laboratories.AddAsync(requiredLaboratory);
+
+            var memberships = scope.ServiceProvider
+                .GetRequiredService<InMemoryCourseMembership>();
+
+            memberships.Set(
+                laboratory.CourseId,
+                authorId,
+                LabVisibilityCourseRole.Teacher);
         }
 
-        using var client = factory.CreateClient();
+        using var client = factory.CreateCsrfClient();
+        PrerequisiteSessionTestSupport.Authenticate(client, authorId);
 
         var endpoint =
             $"/api/laboratories/{laboratory.Id}/prerequisites";

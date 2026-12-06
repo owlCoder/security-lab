@@ -2,7 +2,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Platform.Access.Domain.Models;
 using Platform.Api.Controllers;
-using Platform.Api.Services.Identity;
+using Platform.Api.Security.LabAccess;
 using Platform.Identity.Enums;
 using Platform.Identity.Interfaces.Accounts;
 using Platform.Identity.Models.Accounts;
@@ -13,6 +13,7 @@ using Platform.Prerequisites.Domain;
 using Platform.Prerequisites.Infrastructure;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Models.Sessions;
+using Platform.TestSupport;
 
 namespace Platform.Prerequisites.Tests;
 
@@ -160,8 +161,7 @@ public class LabAccessControllerTests
             access,
             new FixedContentReader(content),
             new FixedMembership(role),
-            new LabCaller(identityContext, accountReader),
-            new InMemoryPrerequisiteRepository());
+            new LabCaller(identityContext, accountReader));
 
         controller.ControllerContext = new ControllerContext
         {
@@ -175,7 +175,7 @@ public class LabAccessControllerTests
         new(true, UserId, AuthLevel.Active, Guid.NewGuid());
 
     private static LabPublicContent Lab(LabVisibilityState state) =>
-        LabPublicContent.Create(LabId, CourseId, Guid.NewGuid(), state, "Naslov", "Cilj", Array.Empty<PublicTask>());
+        TestLabs.NewLab(LabId, CourseId, Guid.NewGuid(), state, "Naslov", "Cilj", Array.Empty<PublicTask>());
 
     private static FakeAccessService Unlocked() =>
         new(new PrerequisiteAccessResult(true, Array.Empty<Guid>()));

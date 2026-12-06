@@ -1,9 +1,6 @@
 using System.Data;
 using System.Data.Common;
 using Microsoft.Extensions.Logging.Abstractions;
-using Platform.Api.Enums.Identity;
-using Platform.Api.Interfaces.Identity;
-using Platform.Api.Services.Identity;
 using Platform.Audit.Contracts;
 using Platform.Identity.Entities;
 using Platform.Identity.Enums;
@@ -95,8 +92,11 @@ public class ChangeAccountStatusTests
                 return Task.FromResult(store.ActiveSessions.GetValueOrDefault(account.Id));
             }
 
-            // IDN-05 unlock is covered by UnlockAccountTests; a status change never clears a lockout.
+            // IDN-05 unlock is covered by UnlockAccountTests; a status change never clears a lockout or an MFA lockout.
             public Task<DateTimeOffset?> ClearLockoutAsync(UserAccount account, DateTimeOffset now, CancellationToken ct = default) =>
+                throw new NotSupportedException();
+
+            public Task<DateTimeOffset?> ClearMfaLockoutAsync(Guid accountId, DateTimeOffset now, CancellationToken ct = default) =>
                 throw new NotSupportedException();
 
             public Task CommitAsync(CancellationToken ct = default)

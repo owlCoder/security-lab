@@ -3,12 +3,10 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Moq;
-using Platform.Api.Services.Identity;
 using Platform.Audit.Application;
 using Platform.Audit.Composition;
 using Platform.Audit.Contracts;
@@ -16,7 +14,7 @@ using Platform.Identity.Entities;
 using Platform.Identity.Enums;
 using Platform.Identity.Tests.Helpers;
 using Platform.Identity.Testing;
-using Platform.Identity.Exceptions.Sessions;
+using Platform.Identity.Enums.Sessions;
 using Platform.Identity.Interfaces.Accounts;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Models.Sessions;
@@ -258,7 +256,7 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
         var student = await UserTestData.AddAsync(Factory, "active@example.com", Password);
 
         // Act
-        var issued = await IssueSessionAsync(student.Id);
+        var issued = (await IssueSessionAsync(student.Id)).Session;
         var response = await SendAsync(HttpMethod.Get, "/api/auth/me", issued?.Token ?? string.Empty);
 
         // Assert
@@ -267,7 +265,7 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task CreateSession_LoginStartedBeforeTheBlock_ShouldThrow_AndStoreNothingReactivationCouldRevive()
+    public async Task CreateSession_LoginStartedBeforeTheBlock_ShouldRefuse_AndStoreNothingReactivationCouldRevive()
     {
         // The status change holds the account lock (as ChangeAccountStatus does) while a login that already
         // passed its status check tries to store a session. The login waits; once the block commits it must
@@ -283,16 +281,15 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
         await Task.Delay(500);
         var waitedForTheLock = !login.IsCompleted;
         await unitOfWork.CommitAsync();
-        Exception? outcome = null;
-        try { await login; }
-        catch (Exception exception) { outcome = exception; }
+        var outcome = await login;
         var sessionsAfterBlock = await SessionTestData.GetForUserAsync(Factory, student.Id);
         await UserTestData.SetStatusAsync(Factory, student.Id, AccountStatus.Active);
         var sessionsAfterReactivation = await SessionTestData.GetForUserAsync(Factory, student.Id);
 
         // Assert
         Assert.That(waitedForTheLock, Is.True, "the login must wait for the status change that holds the lock");
-        Assert.That(outcome, Is.InstanceOf<AccountNotActiveException>());
+        Assert.That(outcome.Outcome, Is.EqualTo(SessionCreationOutcome.AccountNotActive));
+        Assert.That(outcome.Session, Is.Null);
         Assert.That(sessionsAfterBlock, Is.Empty);
         Assert.That(sessionsAfterReactivation, Is.Empty, "nothing is left that reactivation could revive");
     }
@@ -310,11 +307,7 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
         {
             var student = await UserTestData.AddAsync(Factory, $"racer{attempt}@example.com", Password);
 
-            var login = Task.Run(async () =>
-            {
-                try { return (await IssueSessionAsync(student.Id))?.Token; }
-                catch (AccountNotActiveException) { return null; }
-            });
+            var login = Task.Run(async () => (await IssueSessionAsync(student.Id)).Session?.Token);
             var block = Task.Run(() => SendAsync(HttpMethod.Put, StatusUrl(student.Id), adminSession.RawToken,
                 new { status = "BLOCKED" }));
 
@@ -373,8 +366,7 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
             services.AddScoped<ITrustedAuditWriter>(provider => provider.GetRequiredService<AuditWriter>());
         }));
 
-    private static WebApplicationFactory<Program> HostWithFailingStatusAudit(
-        int failurePoint, List<AuditWriteObservation> observations)
+    private static WebApplicationFactory<Program> HostWithFailingStatusAudit(int failurePoint, List<AuditWriteObservation> observations)
     {
         var writer = new Mock<ITransactionalAuditWriter>();
         writer.Setup(w => w.WriteAsync(
@@ -382,11 +374,7 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
             .Returns((AuditEventDraft draft, AuditContext context, DbTransaction transaction, CancellationToken ct) =>
                 WriteThenFailAsync(failurePoint, draft, context, transaction, observations, ct));
 
-        return Factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
-        {
-            services.RemoveAll<ITransactionalAuditWriter>();
-            services.AddSingleton(writer.Object);
-        }));
+        return HostWithTransactionalAudit(writer.Object);
     }
 
     // The real writer does the write, so the row really is inside the transaction when the failure comes.
@@ -429,7 +417,7 @@ public class AccountStatusChangeIntegrationTests : IntegrationTestBase
 
     // Every GetService call opens its own scope, so each call has its own DbContext and connection, like a
     // separate login request. The base [TearDown] disposes the scopes.
-    private static Task<IssuedSession?> IssueSessionAsync(Guid accountId) =>
+    private static Task<SessionCreationResult> IssueSessionAsync(Guid accountId) =>
         GetService<ISessionCreator>().CreateAsync(accountId, AuthLevel.Active);
 
     private static string StatusUrl(Guid accountId) => $"/api/admin/accounts/{accountId}/status";

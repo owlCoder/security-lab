@@ -1,3 +1,4 @@
+using Platform.Tests.LabVisibility;
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
@@ -6,11 +7,9 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using Platform.Api.Enums.Identity;
 using Platform.Api.Modules.Laboratories.Application;
 using Platform.Api.Modules.Laboratories.Domain;
 using Platform.Api.Modules.Laboratories.Infrastructure;
-using Platform.Api.Services.Identity;
 using Platform.Identity.Enums;
 using Platform.Identity.Interfaces.Accounts;
 using Platform.Identity.Models.Accounts;
@@ -56,10 +55,11 @@ public sealed class CatalogAccessIntegrationTests
         Assert.That(catalogResponse.StatusCode, Is.EqualTo(HttpStatusCode.OK));
 
         var catalog = await catalogResponse.Content.ReadFromJsonAsync<List<CatalogItem>>();
+        Assert.That(catalog, Is.Not.Null);
         Assert.That(catalog!.Select(item => item.Id), Is.EquivalentTo(new[] { open, locked, unlockedByCompletion }));
 
         var states = new Dictionary<Guid, AccessResponse>();
-        foreach (var item in catalog)
+        foreach (var item in catalog!)
         {
             using var accessResponse = await client.SendAsync(Request($"/api/laboratories/{item.Id}/access", Student));
             Assert.That(accessResponse.StatusCode, Is.EqualTo(HttpStatusCode.OK), item.Title);
@@ -139,18 +139,31 @@ public sealed class CatalogAccessIntegrationTests
 
         public async Task<Guid> SeedAsync(string title, LabVisibilityState state)
         {
-            var lab = new Laboratory(Course, title, Author);
+            var lab = Laboratory.Create(Course, title, Author).Laboratory!;
             await laboratories.AddAsync(lab);
-            await metadata.SaveAsync(new(lab.Id, "Cilj laboratorije", LaboratoryDifficulty.Easy,
-                LaboratoryType.AccessControl, ["test"]));
-            content.Save(LabPublicContent.Create(lab.Id, Course, Author, state, title, "Cilj laboratorije", []));
+            await metadata.SaveAsync(LaboratoryMetadata.Create(
+                lab.Id, "Cilj laboratorije", LaboratoryDifficulty.Easy,
+                LaboratoryType.AccessControl, ["test"]).Value!);
+
+            content.Save(LabPublicContent.Create(
+                lab.Id, Course, Author, state, title,
+                "Cilj laboratorije", []).RequireSuccess());
             return lab.Id;
         }
 
-        public async Task AddPrerequisiteAsync(Guid laboratoryId, Guid requiredLaboratoryId)
+        public async Task AddPrerequisiteAsync(
+            Guid laboratoryId, Guid requiredLaboratoryId)
         {
-            var result = await prerequisites.AddAsync(new LabPrerequisite(laboratoryId, requiredLaboratoryId));
-            Assert.That(result, Is.EqualTo(AddPrerequisiteResult.Added));
+            var creationResult = LabPrerequisite.Create(
+                laboratoryId, requiredLaboratoryId);
+
+            Assert.That(creationResult.IsSuccess, Is.True);
+
+            var result = await prerequisites.AddAsync(
+                creationResult.Value!);
+
+            Assert.That(result.IsSuccess, Is.True);
+            Assert.That(result.Value, Is.EqualTo(AddPrerequisiteResult.Added));
         }
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -189,10 +202,15 @@ public sealed class CatalogAccessIntegrationTests
         public Task<LaboratoryMetadata?> GetAsync(Guid laboratoryId, CancellationToken ct = default) =>
             Task.FromResult(items.GetValueOrDefault(laboratoryId));
 
-        public Task SaveAsync(LaboratoryMetadata value, CancellationToken ct = default)
+        public Task<MetadataWriteResult> SaveAsync(
+            LaboratoryMetadata value,
+            CancellationToken ct = default)
         {
             items[value.LaboratoryId] = value;
-            return Task.CompletedTask;
+
+            return Task.FromResult(
+                new MetadataWriteResult(
+                    MetadataWriteStatus.Success));
         }
     }
 
@@ -210,17 +228,30 @@ public sealed class CatalogAccessIntegrationTests
 
     private sealed class StudentSessionManager : ISessionManager
     {
-        public Task<ValidateSession?> ValidateAsync(string token, CancellationToken ct = default) =>
-            Task.FromResult<ValidateSession?>(token == Student.ToString()
-                ? new(Guid.NewGuid(), Student, AuthLevel.Active) : null);
+        public Task<ValidateSession?> ValidateAsync(
+            string token,
+            CancellationToken ct = default) =>
+            Task.FromResult<ValidateSession?>(
+                token == Student.ToString()
+                    ? new(Guid.NewGuid(), Student, AuthLevel.Active)
+                    : null);
 
-        public Task<int> RevokeAllForUser(Guid userId, string reason, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+        public Task<int> RevokeAllForUser(
+            Guid userId,
+            string reason,
+            CancellationToken ct = default) =>
+            Task.FromResult(0);
 
-        public Task<bool> RevokeSession(Guid ownerUserId, Guid sessionHandle, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+        public Task<bool> RevokeSession(
+            Guid ownerUserId,
+            Guid sessionHandle,
+            CancellationToken ct = default) =>
+            Task.FromResult(false);
 
-        public Task<IReadOnlyList<SessionInfo>> ListForUser(Guid userId, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+        public Task<IReadOnlyList<SessionInfo>> ListForUser(
+            Guid userId,
+            CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SessionInfo>>(
+                Array.Empty<SessionInfo>());
     }
 }

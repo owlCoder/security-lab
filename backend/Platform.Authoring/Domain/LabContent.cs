@@ -15,53 +15,26 @@ public sealed record LabContent
     public string Title { get; private init; } = "";
     public string Goal { get; private init; } = "";
     public LabType Type { get; private init; }
-    private readonly LabStep[] _steps = Array.Empty<LabStep>();
-    public IReadOnlyList<LabStep> Steps => Array.AsReadOnly(_steps);
 
-    private LabContent(string title, string goal, LabType type, LabStep[] steps)
-    {
-        Title = title;
-        Goal = goal;
-        Type = type;
-        _steps = steps;
-    }
+    private LabContent() { }
 
     /// <summary>
     /// A draft may be incomplete (empty goal); completeness is checked at publication (REV-02, AUT-03).
     /// </summary>
-    /// <exception cref="DomainRuleException">INVALID_TITLE, INVALID_GOAL or INVALID_LAB_TYPE.</exception>
-    public static LabContent Create(string? title, string? goal, LabType type, IEnumerable<LabStep>? steps = null)
+    /// <returns>The content, or a failure with INVALID_TITLE, INVALID_GOAL or INVALID_LAB_TYPE.</returns>
+    public static AuthoringResult<LabContent> Create(string? title, string? goal, LabType type)
     {
         var cleanTitle = title?.Trim() ?? "";
         if (cleanTitle.Length == 0 || cleanTitle.Length > MaxTitleLength || cleanTitle.Any(char.IsControl))
-            throw new DomainRuleException(AuthoringErrorCodes.InvalidTitle);
+            return new AuthoringResult<LabContent>.Failure(AuthoringErrorCodes.InvalidTitle);
 
         var cleanGoal = goal?.Trim() ?? "";
         if (cleanGoal.Length > MaxGoalLength || cleanGoal.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
-            throw new DomainRuleException(AuthoringErrorCodes.InvalidGoal);
+            return new AuthoringResult<LabContent>.Failure(AuthoringErrorCodes.InvalidGoal);
 
         if (!Enum.IsDefined(type))
-            throw new DomainRuleException(AuthoringErrorCodes.InvalidLabType);
+            return new AuthoringResult<LabContent>.Failure(AuthoringErrorCodes.InvalidLabType);
 
-        var stepList = steps?.ToArray() ?? Array.Empty<LabStep>();
-
-        if (stepList.Any(step => step is null))
-        {
-            throw new DomainRuleException(AuthoringErrorCodes.InvalidStepSequence);
-        }
-
-        var orderedSteps = stepList
-            .OrderBy(step => step.SequenceOrder)
-            .ToArray();
-
-        for (int i = 0; i < orderedSteps.Length; i++)
-        {
-            if (orderedSteps[i].SequenceOrder != i + 1)
-            {
-                throw new DomainRuleException(AuthoringErrorCodes.InvalidStepSequence);
-            }
-        }
-
-        return new LabContent(cleanTitle, cleanGoal, type, orderedSteps);
+        return new AuthoringResult<LabContent>.Success(new LabContent { Title = cleanTitle, Goal = cleanGoal, Type = type });
     }
 }

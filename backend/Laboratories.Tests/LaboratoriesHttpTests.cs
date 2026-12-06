@@ -1,6 +1,8 @@
+using Platform.Tests.LabVisibility;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using Platform.Access.Domain.Models;
 using Platform.Access.Infrastructure.Membership;
 using Platform.Access.Infrastructure.Resources;
@@ -395,6 +397,41 @@ public sealed class LaboratoriesHttpTests
         Assert.That(await repository.GetByIdAsync(created!.Id), Is.Not.Null);
     }
 
+    // Klijent pokusava da sam zada Id, autora i status, i to u razlicitim oblicima:
+    // camelCase, PascalCase i status kao broj. Server mora sve da ignorise.
+    [TestCase("{\"title\":\"Lab\",\"courseId\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\",\"id\":\"11111111-1111-1111-1111-111111111111\",\"createdBy\":\"22222222-2222-2222-2222-222222222222\",\"status\":\"Archived\"}")]
+    [TestCase("{\"Title\":\"Lab\",\"CourseId\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\",\"Id\":\"11111111-1111-1111-1111-111111111111\",\"CreatedBy\":\"22222222-2222-2222-2222-222222222222\",\"Status\":\"Archived\"}")]
+    [TestCase("{\"title\":\"Lab\",\"courseId\":\"cccccccc-cccc-cccc-cccc-cccccccccccc\",\"id\":\"11111111-1111-1111-1111-111111111111\",\"createdBy\":\"22222222-2222-2222-2222-222222222222\",\"status\":1}")]
+    public async Task PostLabs_WhenClientSetsIdCreatorOrStatus_StoredLabHasServerValues(string body)
+    {
+        Guid clientSuppliedId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        Guid clientSuppliedCreator = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        using var request = CreateRequest("POST", Route, Teacher);
+        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+        using var response = await client.SendAsync(request);
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+        var created = await response.Content.ReadFromJsonAsync<LaboratoryResponse>();
+        Assert.That(created, Is.Not.Null);
+
+        // Proverava se ono sto je stvarno sacuvano, ne samo odgovor servera.
+        var repository = factory.Services.GetRequiredService<ILaboratoryRepository>();
+        Laboratory? stored = await repository.GetByIdAsync(created!.Id);
+        Assert.That(stored, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stored!.Id, Is.Not.EqualTo(clientSuppliedId));
+            Assert.That(stored.CreatedBy, Is.EqualTo(UserGuid("marko")));
+            Assert.That(stored.CreatedBy, Is.Not.EqualTo(clientSuppliedCreator));
+            Assert.That(stored.Status, Is.EqualTo(LabStatus.Draft));
+        });
+        Assert.That(await repository.GetByIdAsync(clientSuppliedId), Is.Null);
+        Assert.That(await StoredCountAsync(factory), Is.EqualTo(1));
+    }
+
     [Test]
     public async Task PostLabs_TwoCreatesWithSameTitle_GetDifferentIds()
     {
@@ -680,7 +717,7 @@ public sealed class LaboratoriesHttpTests
     private static void Publish(WebApplicationFactory<Program> factory, LaboratoryResponse lab, Guid courseId,
         LabVisibilityState state = LabVisibilityState.Published) =>
         factory.Services.GetRequiredService<InMemoryLabPublicContentReader>().Save(LabPublicContent.Create(
-            lab.Id, courseId, lab.CreatedBy, state, lab.Title, "Cilj vezbe", []));
+            lab.Id, courseId, lab.CreatedBy, state, lab.Title, "Cilj vezbe", []).RequireSuccess());
 
     // ---------- PATCH /{id}/title: preimenovanje ----------
 
@@ -746,6 +783,39 @@ public sealed class LaboratoriesHttpTests
         Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
     }
 
+    // Tudja laboratorija namerno vraca 404, a ne 403: odgovor mora biti isti kao za nepostojecu,
+    // da napadac pogadjanjem ID-eva ne moze da sazna koje laboratorije postoje (IDOR, SEC-01).
+    // Vazi i za drugog nastavnika istog kursa: menja samo autor laboratorije.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PatchLabTitle_ForeignLab_ReturnsSameResponseAsMissingAndKeepsTitle(bool otherTeacherOnSameCourse)
+    {
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        if (otherTeacherOnSameCourse)
+        {
+            factory.Services.GetRequiredService<InMemoryCourseMembership>()
+                .Set(CourseId, UserGuid("jelena"), CourseRole.Teacher);
+        }
+
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+
+        using var foreign = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", OtherTeacher, new { title = "Tudja izmena" }));
+        using var missing = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{Guid.NewGuid()}/title", OtherTeacher, new { title = "Tudja izmena" }));
+        string foreignBody = await foreign.Content.ReadAsStringAsync();
+        string missingBody = await missing.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(foreign.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(missing.StatusCode, Is.EqualTo(foreign.StatusCode));
+            Assert.That(foreignBody, Is.EqualTo(missingBody));
+            Assert.That(foreignBody, Does.Not.Contain("Originalni naslov"));
+            Assert.That(foreignBody, Does.Not.Contain(created.Id.ToString()));
+        });
+        Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
+    }
+
     [TestCase("")]
     [TestCase("   ")]
     [TestCase(null)]
@@ -759,6 +829,31 @@ public sealed class LaboratoriesHttpTests
 
         Assert.That(patch.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
         Assert.That(await patch.Content.ReadAsStringAsync(), Does.Contain(LabErrorCodes.InvalidTitle));
+        Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
+    }
+
+    [TestCase("{ not json", "application/json")]
+    [TestCase("", "application/json")]
+    [TestCase("[]", "application/json")]
+    [TestCase("{\"title\":\"Novi naslov\"}", "text/plain")]
+    public async Task PatchLabTitle_WhenBodyIsMalformed_Returns400AndKeepsTitle(string body, string contentType)
+    {
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+        using var request = CreateRequest("PATCH", $"{Route}{created.Id}/title", Teacher);
+        request.Content = new StringContent(body, Encoding.UTF8, contentType);
+
+        using var response = await client.SendAsync(request);
+        string responseBody = await response.Content.ReadAsStringAsync();
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+        Assert.Multiple(() =>
+        {
+            Assert.That(responseBody, Does.Contain(LabErrorCodes.InvalidBody));
+            Assert.That(responseBody, Does.Not.Contain("Exception"));
+            Assert.That(responseBody, Does.Not.Contain(" at "));
+        });
         Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
     }
 
@@ -794,13 +889,263 @@ public sealed class LaboratoriesHttpTests
         Assert.That(updated, Is.EqualTo(created with { Title = "Novi naslov" }));
     }
 
+    // ---------- Poruke o greskama ne otkrivaju interne detalje ----------
+
+    // Za svaki tip odbijanja (400, 401, 403, 404) proverava se da odgovor:
+    //  - ima samo poznata polja (kod i poruka, ili standardni ProblemDetails),
+    //  - ne sadrzi tip izuzetka, stack trace ni imena internih klasa,
+    //  - ne vraca nazad unos klijenta ni podatke o tudjoj laboratoriji ili kursu,
+    //  - nista ne menja u skladistu.
+    [TestCase(ErrorScenario.InvalidTitle, HttpStatusCode.BadRequest)]
+    [TestCase(ErrorScenario.InvalidCourse, HttpStatusCode.BadRequest)]
+    [TestCase(ErrorScenario.InvalidBody, HttpStatusCode.BadRequest)]
+    [TestCase(ErrorScenario.Unauthenticated, HttpStatusCode.Unauthorized)]
+    [TestCase(ErrorScenario.ForbiddenRole, HttpStatusCode.Forbidden)]
+    [TestCase(ErrorScenario.ForbiddenCourse, HttpStatusCode.Forbidden)]
+    [TestCase(ErrorScenario.NotFoundMissing, HttpStatusCode.NotFound)]
+    [TestCase(ErrorScenario.NotFoundForeign, HttpStatusCode.NotFound)]
+    public async Task ErrorResponses_DoNotRevealInternalDetailsOrInput(ErrorScenario scenario, HttpStatusCode expectedStatus)
+    {
+        const string secretTitle = "Tajni nacrt nastavnika";
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        LaboratoryResponse lab = await CreateLabAsync(client, Teacher, secretTitle);
+        string probe = $"probe-{Guid.NewGuid():N}";
+        Guid missingId = Guid.NewGuid();
+
+        HttpRequestMessage? scenarioRequest = scenario switch
+        {
+            ErrorScenario.InvalidTitle => CreateJsonRequest("POST", Route, Teacher, new { title = probe + new string('x', 201), courseId = CourseId }),
+            ErrorScenario.InvalidCourse => CreateJsonRequest("POST", Route, Teacher, new { title = probe, courseId = (Guid?)null }),
+            ErrorScenario.InvalidBody => CreateRawRequest("POST", Route, Teacher, "{\"title\":\"" + probe),
+            ErrorScenario.Unauthenticated => CreateRequest("GET", $"{Route}{lab.Id}", null),
+            ErrorScenario.ForbiddenRole => CreateJsonRequest("PATCH", $"{Route}{lab.Id}/title", Student, new { title = probe }),
+            ErrorScenario.ForbiddenCourse => CreateJsonRequest("POST", Route, OtherTeacher, new { title = probe, courseId = CourseId }),
+            ErrorScenario.NotFoundMissing => CreateRequest("GET", $"{Route}{missingId}", Teacher),
+            ErrorScenario.NotFoundForeign => CreateJsonRequest("PATCH", $"{Route}{lab.Id}/title", OtherTeacher, new { title = probe }),
+            _ => null,
+        };
+        Assert.That(scenarioRequest, Is.Not.Null, $"Nepoznat scenario: {scenario}");
+        using HttpRequestMessage request = scenarioRequest!;
+
+        using var response = await client.SendAsync(request);
+        string body = await response.Content.ReadAsStringAsync();
+
+        Assert.That(response.StatusCode, Is.EqualTo(expectedStatus));
+        Assert.That(response.Content.Headers.ContentType?.MediaType, Does.EndWith("json"));
+        using JsonDocument json = JsonDocument.Parse(body);
+        Assert.That(json.RootElement.ValueKind, Is.EqualTo(JsonValueKind.Object));
+        Assert.Multiple(() =>
+        {
+            foreach (JsonProperty property in json.RootElement.EnumerateObject())
+            {
+                Assert.That(AllowedErrorFields, Does.Contain(property.Name), $"Neocekivano polje u odgovoru: {property.Name}");
+            }
+
+            foreach (string marker in InternalMarkers)
+            {
+                Assert.That(body, Does.Not.Contain(marker));
+            }
+
+            Assert.That(body, Does.Not.Contain(probe));
+            Assert.That(body, Does.Not.Contain(secretTitle));
+            Assert.That(body, Does.Not.Contain(lab.Id.ToString()));
+            Assert.That(body, Does.Not.Contain(CourseId.ToString()));
+            Assert.That(body, Does.Not.Contain(missingId.ToString()));
+        });
+
+        // Odbijen zahtev nista ne menja.
+        Assert.That(await StoredCountAsync(factory), Is.EqualTo(1));
+        Assert.That(await StoredTitleAsync(factory, lab.Id), Is.EqualTo(secretTitle));
+    }
+
+    // ---------- PATCH /{id}/title: pravilo vezano za kurs (LAB-03, KT2) ----------
+    // Platformski Student i dalje dobija 403 iz globalne provere (PatchLabTitle_WhenStudentRenames_Returns403AndKeepsTitle).
+
+    [Test]
+    public async Task PatchLabTitle_WhenCourseTeacherIsNotAuthor_Returns404SameAsMissingAndKeepsTitle()
+    {
+        // jelena je nastavnica ISTOG kursa, ali nije autor.
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        factory.Services.GetRequiredService<InMemoryCourseMembership>()
+            .Set(CourseId, UserGuid("jelena"), CourseRole.Teacher);
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+
+        using var foreign = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", OtherTeacher, new { title = "Tudja izmena" }));
+        using var missing = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{Guid.NewGuid()}/title", OtherTeacher, new { title = "Tudja izmena" }));
+        string foreignBody = await foreign.Content.ReadAsStringAsync();
+        string missingBody = await missing.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(foreign.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(foreignBody, Is.EqualTo(missingBody));
+            Assert.That(foreignBody, Does.Not.Contain("Originalni naslov"));
+        });
+        Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
+    }
+
+    [Test]
+    public async Task PatchLabTitle_WhenTeacherRoleUserIsStudentOnCourse_Returns404AndKeepsTitle()
+    {
+        // petar prolazi globalnu proveru (platformski Teacher), ali je na kursu laboratorije student.
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        factory.Services.GetRequiredService<InMemoryCourseMembership>()
+            .Set(CourseId, UserGuid("petar"), CourseRole.Student);
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+
+        using var patch = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", "petar:Teacher", new { title = "Studentska izmena" }));
+
+        Assert.That(patch.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
+    }
+
+    [Test]
+    public async Task PatchLabTitle_WhenAuthorLeftCourse_Returns404AndKeepsTitle()
+    {
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+        factory.Services.GetRequiredService<InMemoryCourseMembership>()
+            .Set(CourseId, UserGuid("marko"), CourseRole.None);
+
+        using var patch = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", Teacher, new { title = "Novi naslov" }));
+
+        Assert.That(patch.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
+    }
+
+    [Test]
+    public async Task PatchLabTitle_WhenAnonymous_Returns401AndKeepsTitle()
+    {
+        using var factory = new LaboratoriesHostFactory("Development");
+        using var client = factory.CreateClient();
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+
+        using var patch = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", null, new { title = "Anonimna izmena" }));
+
+        Assert.That(patch.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+        Assert.That(await StoredTitleAsync(factory, created.Id), Is.EqualTo("Originalni naslov"));
+    }
+
+    // ---------- Audit odbijanja kroz HTTP (LAB-03, KT2) ----------
+    // Centralni IAuditWriter se zamenjuje beleznim; odgovor korisniku ostaje isti.
+
+    [Test]
+    public async Task Audit_WhenOpenIsDeniedOverHttp_RecordsAccessDeniedAndKeepsSame404()
+    {
+        var writer = new RecordingAuditWriter();
+        using var factory = new LaboratoriesHostFactory("Development", services => UseAuditWriter(services, writer));
+        using var client = factory.CreateClient();
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Tudji nacrt");
+
+        using var denied = await client.SendAsync(CreateRequest("GET", $"{Route}{created.Id}", OtherTeacher));
+        using var missing = await client.SendAsync(CreateRequest("GET", $"{Route}{Guid.NewGuid()}", OtherTeacher));
+        string deniedBody = await denied.Content.ReadAsStringAsync();
+        string missingBody = await missing.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(denied.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(deniedBody, Is.EqualTo(missingBody));
+            Assert.That(deniedBody, Does.Not.Contain("not_course_member"));
+        });
+        Assert.That(writer.Lab03Denials(), Is.EqualTo(new[] { ("laboratory.read", "lab03.not_course_member") }));
+    }
+
+    [Test]
+    public async Task Audit_WhenRenameIsDeniedOverHttp_RecordsAccessDeniedAndKeeps404()
+    {
+        var writer = new RecordingAuditWriter();
+        using var factory = new LaboratoriesHostFactory("Development", services => UseAuditWriter(services, writer));
+        using var client = factory.CreateClient();
+        factory.Services.GetRequiredService<InMemoryCourseMembership>()
+            .Set(CourseId, UserGuid("jelena"), CourseRole.Teacher);
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Originalni naslov");
+
+        using var patch = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", OtherTeacher, new { title = "Tudja izmena" }));
+
+        Assert.That(patch.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        Assert.That(await patch.Content.ReadAsStringAsync(), Does.Not.Contain("not_owner"));
+        Assert.That(writer.Lab03Denials(), Is.EqualTo(new[] { ("laboratory.rename", "lab03.not_owner") }));
+    }
+
+    [Test]
+    public async Task Audit_WhenCreateIsDeniedOverHttp_RecordsAccessDeniedAndKeeps403()
+    {
+        var writer = new RecordingAuditWriter();
+        using var factory = new LaboratoriesHostFactory("Development", services => UseAuditWriter(services, writer));
+        using var client = factory.CreateClient();
+
+        using var response = await client.SendAsync(CreateJsonRequest("POST", Route, OtherTeacher, new { title = "Tudji kurs", courseId = CourseId }));
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+        Assert.That(await response.Content.ReadAsStringAsync(), Does.Not.Contain("not_course_teacher"));
+        Assert.That(writer.Lab03Denials(), Is.EqualTo(new[] { ("laboratory.create", "lab03.not_course_teacher") }));
+    }
+
+    [Test]
+    public async Task Audit_WhenTeacherAuthorWorks_RecordsNoLab03Denial()
+    {
+        var writer = new RecordingAuditWriter();
+        using var factory = new LaboratoriesHostFactory("Development", services => UseAuditWriter(services, writer));
+        using var client = factory.CreateClient();
+        LaboratoryResponse created = await CreateLabAsync(client, Teacher, "Moja vezba");
+
+        using var read = await client.SendAsync(CreateRequest("GET", $"{Route}{created.Id}", Teacher));
+        using var patch = await client.SendAsync(CreateJsonRequest("PATCH", $"{Route}{created.Id}/title", Teacher, new { title = "Novi naslov" }));
+
+        Assert.That(read.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(patch.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(writer.Lab03Denials(), Is.Empty);
+    }
+
+    private static void UseAuditWriter(IServiceCollection services, RecordingAuditWriter writer)
+    {
+        services.RemoveAll<Platform.Audit.Contracts.IAuditWriter>();
+        services.AddSingleton<Platform.Audit.Contracts.IAuditWriter>(writer);
+    }
+
+    // Pamti sve audit dogadjaje; Lab03Denials vraca samo access.denied sa lab03.* politikom.
+    private sealed class RecordingAuditWriter : Platform.Audit.Contracts.IAuditWriter
+    {
+        private readonly List<Platform.Audit.Contracts.AuditEventDraft> _drafts = new();
+
+        public ValueTask<Platform.Audit.Contracts.AuditWriteResult> WriteAsync(
+            Platform.Audit.Contracts.AuditEventDraft draft, CancellationToken cancellationToken = default)
+        {
+            lock (_drafts)
+            {
+                _drafts.Add(draft);
+            }
+
+            return ValueTask.FromResult(Platform.Audit.Contracts.AuditWriteResult.Recorded(Guid.NewGuid()));
+        }
+
+        public (string Action, string PolicyId)[] Lab03Denials()
+        {
+            lock (_drafts)
+            {
+                return _drafts
+                    .Where(d => d.EventType == Platform.Audit.Contracts.AuditEventTypes.AccessDenied
+                        && d.Details is not null
+                        && d.Details.TryGetValue("policyId", out string? policyId)
+                        && policyId.StartsWith("lab03.", StringComparison.Ordinal))
+                    .Select(d => (d.Details!["action"], d.Details["policyId"]))
+                    .ToArray();
+            }
+        }
+    }
+
     // ---------- Neocekivana greska ----------
 
     [Test]
-    public async Task WhenStorageFails_Returns500WithoutInternalDetails()
+    public async Task WhenStorageIsUnavailable_Returns500WithoutInternalDetails()
     {
         using var factory = new LaboratoriesHostFactory("Development", services =>
-            services.AddSingleton<ILaboratoryRepository, FailingRepository>());
+            services.AddSingleton<ILaboratoryRepository, UnavailableResultRepository>());
         using var client = factory.CreateClient();
 
         using var response = await client.SendAsync(CreateJsonRequest("POST", Route, Teacher, new { title = "Pad skladista", courseId = CourseId }));
@@ -809,7 +1154,9 @@ public sealed class LaboratoriesHttpTests
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.InternalServerError));
         Assert.Multiple(() =>
         {
-            Assert.That(body, Does.Not.Contain(FailingRepository.SecretDetail));
+            Assert.That(body, Does.Not.Contain("Pad skladista"));
+            Assert.That(body, Does.Not.Contain("Unavailable"));
+            Assert.That(body, Does.Not.Contain("Repository"));
             Assert.That(body, Does.Not.Contain("Exception"));
             Assert.That(body, Does.Not.Contain(" at "));
             Assert.That(body, Does.Contain("traceId"));
@@ -851,6 +1198,34 @@ public sealed class LaboratoriesHttpTests
         return request;
     }
 
+    private static HttpRequestMessage CreateRawRequest(string method, string path, string? testUser, string body)
+    {
+        HttpRequestMessage request = CreateRequest(method, path, testUser);
+        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        return request;
+    }
+
+    // Polja koja odgovor o gresci sme da ima: nas ApiErrorResponse (code, message)
+    // ili standardni ProblemDetails (type, title, status) sa ID-em zahteva za podrsku.
+    private static readonly string[] AllowedErrorFields =
+        ["code", "message", "type", "title", "status", "traceId", "correlationId"];
+
+    // Tragovi internih detalja koji nikad ne smeju da stignu do klijenta.
+    private static readonly string[] InternalMarkers =
+        ["Exception", " at ", "StackTrace", "Platform.", "System.", "Microsoft.", "Npgsql"];
+
+    public enum ErrorScenario
+    {
+        InvalidTitle,
+        InvalidCourse,
+        InvalidBody,
+        Unauthenticated,
+        ForbiddenRole,
+        ForbiddenCourse,
+        NotFoundMissing,
+        NotFoundForeign,
+    }
+
     private sealed class LaboratoriesHostFactory(
         string environment, Action<IServiceCollection>? testServices = null) : WebApplicationFactory<Program>
     {
@@ -885,18 +1260,21 @@ public sealed class LaboratoriesHttpTests
         public PlatformRole? Role => null;
     }
 
-    // Skladiste koje uvek baca gresku sa "internim" tekstom koji ne sme da stigne do klijenta.
-    private sealed class FailingRepository : ILaboratoryRepository
+    // Skladiste koje nije dostupno: svaka operacija vraca neuspesan rezultat (Result pattern),
+    // bez bacanja izuzetaka, kao UnavailableLaboratoryRepository van Development okruzenja.
+    private sealed class UnavailableResultRepository : ILaboratoryRepository
     {
-        public const string SecretDetail = "connection-string=Host=db;Password=do-not-leak";
-
-        private static Exception Fail() => new InvalidOperationException(SecretDetail);
-
-        public Task<RepositoryResult> AddAsync(Laboratory laboratory, CancellationToken cancellationToken = default) => throw Fail();
-        public Task<Laboratory?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw Fail();
-        public Task<IReadOnlyList<Laboratory>> ListAsync(CancellationToken cancellationToken = default) => throw Fail();
-        public Task<RepositoryResult> UpdateAsync(Laboratory laboratory, CancellationToken cancellationToken = default) => throw Fail();
-        public Task<RepositoryResult<LabRevision>> AddRevisionAsync(Guid laboratoryId, CancellationToken cancellationToken = default) => throw Fail();
-        public Task<RepositoryResult<IReadOnlyList<LabRevision>>> GetRevisionsAsync(Guid laboratoryId, CancellationToken cancellationToken = default) => throw Fail();
+        public Task<RepositoryResult> AddAsync(Laboratory laboratory, CancellationToken cancellationToken = default) =>
+            Task.FromResult(RepositoryResult.Unavailable);
+        public Task<Laboratory?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+            Task.FromResult<Laboratory?>(null);
+        public Task<IReadOnlyList<Laboratory>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<Laboratory>>([]);
+        public Task<RepositoryResult> UpdateAsync(Laboratory laboratory, CancellationToken cancellationToken = default) =>
+            Task.FromResult(RepositoryResult.Unavailable);
+        public Task<RepositoryResult<LabRevision>> AddRevisionAsync(Guid laboratoryId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(RepositoryResult<LabRevision>.Unavailable);
+        public Task<RepositoryResult<IReadOnlyList<LabRevision>>> GetRevisionsAsync(Guid laboratoryId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(RepositoryResult<IReadOnlyList<LabRevision>>.Unavailable);
     }
 }

@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Web;
 using Platform.Api.Contracts.Identity;
-using Platform.Api.Services.Identity;
 using Platform.Identity.Entities;
 using Platform.Identity.Options.Mfa;
 using Platform.Identity.Tests.Helpers;
@@ -15,17 +14,12 @@ public abstract class MfaIntegrationTestBase : IntegrationTestBase
 {
     protected const string Password = "SecurePassword123!";
 
+    protected override CustomWebApplicationFactory<Program> CreateFactory() =>
+        new("Administrator", "Teacher");
+
     // The defaults of Identity:Mfa:Lockout; the test host does not override them.
     protected static readonly int MaxFailedAttempts = new MfaLockoutOptions().MaxFailedAttempts;
     protected static readonly int LockoutMinutes = new MfaLockoutOptions().LockoutMinutes;
-
-    protected static async Task<HttpResponseMessage> PostWithSessionAsync(
-        string url, string rawToken, object body, HttpClient? client = null)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body) };
-        request.Headers.Add("Cookie", $"{SessionCookie.Name}={rawToken}");
-        return await (client ?? Client).SendAsync(request);
-    }
 
     protected static async Task<HttpResponseMessage> GetWithSessionAsync(string path, string rawToken)
     {
@@ -102,11 +96,21 @@ public abstract class MfaIntegrationTestBase : IntegrationTestBase
         return cookie[(cookie.IndexOf('=') + 1)..];
     }
 
-    protected static string SessionTokenFrom(HttpResponseMessage response)
+    /// <summary>
+    /// IDN-07: the answer of the session check middleware to a session that is no longer valid: 401 with the code
+    /// <c>session_invalid</c> and the session cookie removed.
+    /// </summary>
+    protected static async Task AssertSessionInvalidAndCookieRemovedAsync(HttpResponseMessage response)
     {
-        var cookie = response.Headers.GetValues("Set-Cookie")
-            .Single(value => value.StartsWith(SessionCookie.Name + "=", StringComparison.Ordinal))
-            .Split(';')[0];
-        return cookie[(cookie.IndexOf('=') + 1)..];
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+        Assert.That(await response.Content.ReadAsStringAsync(), Does.Contain("\"session_invalid\""));
+        Assert.That(SessionCookieRemoved(response), Is.True, "the session cookie is removed");
     }
+
+    /// <summary>True when the response removes the session cookie (an expiry in 1970, as the middleware sets it).</summary>
+    protected static bool SessionCookieRemoved(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var cookies)
+        && cookies.Any(cookie =>
+            cookie.StartsWith(SessionCookie.Name + "=;", StringComparison.Ordinal)
+            && cookie.Contains("1970", StringComparison.Ordinal));
 }

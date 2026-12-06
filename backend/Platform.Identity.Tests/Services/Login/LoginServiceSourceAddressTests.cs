@@ -1,13 +1,13 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Platform.Api.Enums.Identity;
-using Platform.Api.Services.Identity;
+using Platform.Identity.Enums.Login;
+using Platform.Identity.Services.Login;
 using Platform.Audit.Contracts;
 using Platform.Identity.Entities;
 using Platform.Identity.Enums;
-using Platform.Identity.Interfaces;
+using Platform.Identity.Interfaces.Credentials;
 using Platform.Identity.Interfaces.Mfa;
-using Platform.Identity.Models;
+using Platform.Identity.Models.Credentials;
 using Platform.Identity.Interfaces.Sessions;
 using Platform.Identity.Models.Sessions;
 
@@ -178,11 +178,13 @@ public sealed class LoginServiceSourceAddressTests
 
     private void SetupActiveAccountWithSession()
     {
-        SetupCredentials(new CredentialResult(true, AccountRole.Student, UserId, AccountStatus.Active));
+        VerifiedCredentialStamp stamp = VerifiedCredentialStamp.From(UserId, "synthetic-password-hash");
+        SetupCredentials(new CredentialResult(
+            true, AccountRole.Student, UserId, AccountStatus.Active, CredentialStamp: stamp));
         _mfaCredentials.Setup(m => m.GetAsync(UserId, It.IsAny<CancellationToken>()))
             .ReturnsAsync((MfaCredentials?)null);
-        _sessions.Setup(s => s.CreateAsync(UserId, AuthLevel.Active, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new IssuedSession(
-                "synthetic-session-token", Guid.Parse("bbbbbbbb-0000-4000-8000-000000000001"), Now.AddHours(8)));
+        _sessions.Setup(s => s.CreateForVerifiedCredentialsAsync(stamp, AuthLevel.Active, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SessionCreationResult.Issued(new IssuedSession(
+                "synthetic-session-token", Guid.Parse("bbbbbbbb-0000-4000-8000-000000000001"), Now.AddHours(8))));
     }
 }

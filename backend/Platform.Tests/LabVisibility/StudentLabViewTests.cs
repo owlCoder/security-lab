@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -7,7 +7,6 @@ using Platform.LabVisibility.Domain;
 using Platform.LabVisibility.Infrastructure.Persistence;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Platform.Api.Services.Identity;
 using Platform.Identity.Enums;
 using Platform.Identity.Interfaces.Accounts;
 using Platform.Identity.Models.Accounts;
@@ -95,6 +94,7 @@ public sealed class StudentLabViewTests
         using var response = await SendAsync(PublishedLabId, StudentId);
 
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(response.Headers.CacheControl?.NoStore, Is.True);
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 
@@ -142,6 +142,7 @@ public sealed class StudentLabViewTests
         using var response = await SendAsync(MissingLabId, StudentId);
 
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        Assert.That(response.Headers.CacheControl?.NoStore, Is.True);
     }
 
     [Test]
@@ -194,9 +195,9 @@ public sealed class StudentLabViewTests
 
     private static void SaveLab(InMemoryLabPublicContentReader reader, Guid labId, LabVisibilityState state)
     {
-        var task = new PublicTask("task-1", 1, "Izaberi opciju.", new[] { "A", "B" });
+        var task = PublicTask.Create("task-1", 1, "Izaberi opciju.", new[] { "A", "B" }).RequireSuccess();
 
-        reader.Save(LabPublicContent.Create(labId, CourseId, TeacherId, state, "Test laboratorija", "Provera studentskog prikaza", new[] { task }));
+        reader.Save(LabPublicContent.Create(labId, CourseId, TeacherId, state, "Test laboratorija", "Provera studentskog prikaza", new[] { task }).RequireSuccess());
     }
 
     private sealed class TestAccountStatusReader : IAccountStatusReader
