@@ -72,21 +72,21 @@ Other Audit types outside `Contracts` are not part of the public API. Only `Plat
 
 ### Events without an active producer
 
-The catalog accepts these 8 of its 25 event types, but nothing in the running system writes them:
+Checked on `main` at `1c96e132` (2026-12-06). The catalog accepts these event types, but nothing in
+the running system writes them:
 
 | Event type | What exists | What is missing |
 |-|-|-|
-| `auth.mfa.throttled` | `IdentityAuditProducer.MfaThrottledAsync` | A call from the MFA HTTP limiter (#270) |
 | `auth.mfa.backup_codes.generated`, `auth.mfa.backup_code.redeemed`, `auth.mfa.backup_code.rejected`, `auth.mfa.backup_codes.revoked` | `MfaBackupCodeAuditService` (PR #170) | The host does not call `AddMfaBackupCodeAudit` |
-| `session.rotated` | `AuditSessionSecurityAuditWriter`, registered | Nothing calls `IRotateSessionUseCase` |
-| `course.delegation.expired` | Catalog entry | A producer; a background job with a `Service` actor is proposed in S11-08 |
-| `audit.events.viewed` | Catalog entry | S-15, on every successful view of the course audit route |
+| `results.sensitive.accessed` | Catalog entry and schema (Team 3, ACC-08) | `results.sensitive.read` stays `Deny` without a policy for this deadline, so the Results audit is not active |
+
+Types that had no producer on `698f6440` and now have one: `auth.mfa.throttled` (MFA rate limiter,
+PR #349), `session.rotated` (password login, PR #424; MFA enablement, PR #498),
+`course.delegation.expired` (`DelegationExpiryRecorder`, ACC-07), `audit.events.viewed` (S-15, PR
+#450) and `account.locked` (Identity outbox and dispatcher, PR #621).
 
 `course.delegation.granted` and `course.delegation.revoked` are written only when an operator runs
 the administration relay (`relay-once`), so those records can be later than the change.
-
-After `698f6440`, PR #349 connects `auth.mfa.throttled` to the MFA rate limiter and PR #424 writes
-`session.rotated` at password login, so 6 types remain without a producer on `main` at `f5a3c4a4`.
 
 ### LAB-03 and the audit actor
 
@@ -160,7 +160,8 @@ flowchart LR
     ACC["Platform.Access decision"]
     LAB["LAB-03 AuditLabAccessAudit\nDevelopment only"]
     LABV["LabVisibility\nAuditWriterLabVisibilityAudit"]
-    ROT["AuditSessionSecurityAuditWriter\nregistered, rotation not called"]
+    ROT["Session rotation\nsession.rotated at password login (PR #424)"]
+    OTHER["ACC-06 service denials (Team 21)\nAssignments (ASN-04/ASN-06)"]
   end
 
   subgraph Host["Platform.Api host"]
@@ -182,8 +183,9 @@ flowchart LR
     VALIDATOR["AuditDraftValidator (S-02)"]
     DOMAIN["AuditEvent (S-03)\nimmutable, returns AuditEventResult"]
     STORE["PostgresAuditEventStore (S-05)"]
-    LOGINS["PostgresAccountLoginEventReader\n(IDN-22), no caller yet"]
-    QUERY["CourseAuditQueryService\n+ Normalizer (S-07)\nnot registered"]
+    LOGINS["PostgresAccountLoginEventReader\n(IDN-22), called by the login\nhistory endpoint (PR #351)"]
+    VIEW["CourseAuditViewQueryService (S-15)\nAccess check, audit.events.viewed"]
+    QUERY["CourseAuditQueryService\n+ Normalizer (S-07), internal"]
     READER["PostgresCourseAuditEventReader (S-07)"]
     POLICY["CourseAuditReadPolicy (S-08)"]
   end
@@ -197,7 +199,8 @@ flowchart LR
   CENTRAL -->|"ITrustedAuditWriter"| CONTRACTS
   LAB -.->|"IAuditWriter"| CONTRACTS
   LABV -->|"ITrustedAuditWriter"| CONTRACTS
-  ROT -.->|"ITrustedAuditWriter"| CONTRACTS
+  ROT -->|"ITrustedAuditWriter"| CONTRACTS
+  OTHER -->|"IAuditWriter"| CONTRACTS
   OUTBOX -->|"pending events"| RELAY
   RELAY -->|"ITrustedAuditWriter"| TOOLWRITER
   TOOLWRITER -->|"parameterized INSERT"| DB
@@ -210,13 +213,17 @@ flowchart LR
   WRITER --> STORE
   STORE -->|"parameterized INSERT,\nidempotent EventId"| DB
   ACC -->|"audit.events.read"| POLICY
-  LOGINS -.->|"SELECT auth.login of one account"| DB
-  API -.->|"planned"| QUERY
+  LOGINS -->|"SELECT auth.login of one account"| DB
+  API --> VIEW
+  VIEW -->|"audit.events.read"| ACC
+  VIEW -->|"audit.events.viewed"| CONTRACTS
+  VIEW --> QUERY
   QUERY --> READER
-  READER -.->|"WHERE course_id = @course"| DB
+  READER -->|"WHERE course_id = @course"| DB
 ```
 
-Dashed lines are paths that production does not use yet; the LAB-03 path works only in Development.
+This diagram describes `main` at `1c96e132` (2026-12-06). The dashed line is the LAB-03 path, which
+works only in Development.
 
 ## Data flow diagram
 
@@ -332,7 +339,7 @@ Items come from [CHECKPOINT_2.md](../CHECKPOINT_2.md).
 | Component implemented within the agreed scope | partial | The AUD-01 write path is connected for the producers listed above. AUD-06: the course route is on `main` (S-14, S-15); ACC-03 has no owner, so real teachers come only from Development seeds. For KT2, AUD-06 is a server-side API; the frontend view from the plan is the next step ([decision A10](audit/DECISIONS.md#decisions-already-taken-in-code)) |
 | Functional flow and integrations demonstrated | done after `698f6440` | Producers are connected and tested. `scripts/audit/demo-audit-live.ps1` (S-19, PR #538) runs the AUD-06 flow against a temporary database: 401 without a session, 403 for the student and for another course, 401 while MFA is pending, 200 for the teacher with the filters, and one audit record per request with its correlation ID. Run on `main` at `a535bc43`: 29 of 29 checks passed ([RELEASE-CHECK.md](audit/RELEASE-CHECK.md)) |
 | Positive and negative tests | partial | Tests and CI results are listed below; after `698f6440`, PR #182 added the AUD-06 route tests and PR #221 the S-17 regression evidence; their results are not in the table below. On `main` at `a535bc43`, with PostgreSQL, `Platform.Audit.Tests` passed 841 tests with 0 failures; the two backup and restore tests it skipped passed in a separate run ([RELEASE-CHECK.md](audit/RELEASE-CHECK.md)) |
-| Architecture diagrams, DFD and run instructions | partial | The [KT2 data flow diagram](#data-flow-diagram) describes `e56aafce`. The component architecture diagram describes `698f6440`, and the detailed S-18 DFD `6f489a68`. Seed, demo script and README commands (S-19) are on `main` (PR #538) |
+| Architecture diagrams, DFD and run instructions | partial | The [KT2 data flow diagram](#data-flow-diagram) describes `e56aafce`. The [component architecture diagram](#component-architecture) describes `1c96e132`, and the threat model covers the AUD-06 route; the detailed S-18 DFD (`audit-dfd.mmd`) is kept as the record of `6f489a68`. Seed, demo script and README commands (S-19) are on `main` (PR #538) |
 | Explanation of code, design, tests and individual contribution | prepared | The table below; each member explains their own part |
 | No passwords, tokens, private keys or real student answers in logs or Git history | done for `01e6df69` | The contract, tests and test data rules cover Audit. The release check (S-21, [RELEASE-CHECK.md](audit/RELEASE-CHECK.md)) found no private keys, tokens, committed `.env` files or e-mail addresses of public providers in the file contents of the Git history, and neither the development password nor password hashes in the start-up logs. It is a pattern search, not a dedicated secret scanner, and it did not scan commit author metadata |
 
@@ -465,3 +472,4 @@ S-14 (PR #182), S-15 (PR #450), S-17 (PR #221) and the course query part of #336
 | 2026-12-05 | Link to [AI-USAGE.md](audit/AI-USAGE.md), the use of AI tools per member (rule 10.1) |
 | 2026-12-05 | S-19 merged (PR #538): status, KT2 checklist and row 10 updated, next step removed. Login history reader: 100-event limit (PR #479), caller (PR #351) and 503 on a database error (PR #515), so the Team 09 next step is removed |
 | 2026-12-06 | #568 added to row 4. The header and the AUD-06 process no longer say that AUD-06 is unreachable over HTTP. The demo, the test results and the `.env` finding on `main` at `a535bc43` are in RELEASE-CHECK.md and linked from the KT2 checklist; decision A10 (AUD-06 as a server-side API for KT2) is linked from the checklist (member 4) |
+| 2026-12-06 | Component architecture diagram updated to `main` at `1c96e132`: the AUD-06 route through S-15 and S-07, the login history reader with its caller, session rotation, `IAuditWriter` callers. Events without an active producer updated (backup code types and `results.sensitive.accessed`). Threat model AUD-06 parts updated for the exposed route (member 4, agreed with members 1 and 8) |
