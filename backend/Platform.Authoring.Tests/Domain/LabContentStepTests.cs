@@ -15,7 +15,10 @@ public class LabContentStepTests
             LabStep.Create(2, "Step Two", "Do this second.")
         };
 
-        var content = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
+        var result = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
+
+        Assert.That(result, Is.InstanceOf<AuthoringResult<LabContent>.Success>());
+        var content = ((AuthoringResult<LabContent>.Success)result).value;
 
         Assert.That(content.Steps.Count, Is.EqualTo(2));
         Assert.That(content.Steps[0].SequenceOrder, Is.EqualTo(1));
@@ -32,12 +35,11 @@ public class LabContentStepTests
             LabStep.Create(3, "Step Three", "Instruction") // Missing 2
         };
 
-        var ex = Assert.Throws<DomainRuleException>(() =>
-        {
-            LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
-        });
+        var result = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
 
-        Assert.That(ex.Code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
+        Assert.That(result, Is.InstanceOf<AuthoringResult<LabContent>.Failure>());
+        var failure = (AuthoringResult<LabContent>.Failure)result;
+        Assert.That(failure.code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
     }
 
     [Test]
@@ -49,12 +51,11 @@ public class LabContentStepTests
             LabStep.Create(1, "Step Duplicate", "Instruction") // Duplicate 1
         };
 
-        var ex = Assert.Throws<DomainRuleException>(() =>
-        {
-            LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
-        });
+        var result = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
 
-        Assert.That(ex.Code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
+        Assert.That(result, Is.InstanceOf<AuthoringResult<LabContent>.Failure>());
+        var failure = (AuthoringResult<LabContent>.Failure)result;
+        Assert.That(failure.code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
     }
 
     [TestCase(0)]
@@ -66,8 +67,9 @@ public class LabContentStepTests
             LabStep.Create(invalidOrder, "Title", "Instruction");
         });
 
-        Assert.That(ex.Code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
+        Assert.That(ex!.Code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
     }
+
     [Test]
     public void Step_with_empty_title_is_rejected()
     {
@@ -125,19 +127,21 @@ public class LabContentStepTests
 
         Assert.That(ex!.Code, Is.EqualTo(AuthoringErrorCodes.InvalidStepInstruction));
     }
+
     [Test]
     public void Steps_with_null_entry_are_rejected()
     {
         LabStep?[] steps =
         {
-        LabStep.Create(1, "Step One", "Do this first."),
-        null
-    };
+            LabStep.Create(1, "Step One", "Do this first."),
+            null
+        };
 
-        var ex = Assert.Throws<DomainRuleException>(() =>
-            LabContent.Create("Lab", "Goal", LabType.AccessControl, steps!));
+        var result = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps!);
 
-        Assert.That(ex!.Code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
+        Assert.That(result, Is.InstanceOf<AuthoringResult<LabContent>.Failure>());
+        var failure = (AuthoringResult<LabContent>.Failure)result;
+        Assert.That(failure.code, Is.EqualTo(AuthoringErrorCodes.InvalidStepSequence));
     }
 
     [Test]
@@ -145,27 +149,34 @@ public class LabContentStepTests
     {
         var steps = new[]
         {
-        LabStep.Create(3, "Step Three", "Do this third."),
-        LabStep.Create(1, "Step One", "Do this first."),
-        LabStep.Create(2, "Step Two", "Do this second.")
-    };
+            LabStep.Create(3, "Step Three", "Do this third."),
+            LabStep.Create(1, "Step One", "Do this first."),
+            LabStep.Create(2, "Step Two", "Do this second.")
+        };
 
-        var content = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
+        var result = LabContent.Create("Lab", "Goal", LabType.AccessControl, steps);
+
+        Assert.That(result, Is.InstanceOf<AuthoringResult<LabContent>.Success>());
+        var content = ((AuthoringResult<LabContent>.Success)result).value;
 
         Assert.That(content.Steps.Select(s => s.SequenceOrder),
             Is.EqualTo(new[] { 1, 2, 3 }));
     }
+
     [Test]
     public void Mutating_source_array_does_not_affect_content_steps()
     {
         var source = new[]
         {
-        LabStep.Create(1, "Step One", "Do this first."),
-        LabStep.Create(2, "Step Two", "Do this second.")
-    };
+            LabStep.Create(1, "Step One", "Do this first."),
+            LabStep.Create(2, "Step Two", "Do this second.")
+        };
 
-        var content = LabContent.Create("Lab", "Goal", LabType.AccessControl, source);
+        var result = LabContent.Create("Lab", "Goal", LabType.AccessControl, source);
         source[0] = LabStep.Create(1, "Changed Outside", "Modified");
+
+        Assert.That(result, Is.InstanceOf<AuthoringResult<LabContent>.Success>());
+        var content = ((AuthoringResult<LabContent>.Success)result).value;
 
         Assert.That(content.Steps, Is.Not.InstanceOf<LabStep[]>());
         Assert.That(content.Steps[0].Title, Is.EqualTo("Step One"));

@@ -13,7 +13,9 @@ namespace Platform.Api.Endpoints;
 public sealed record TemplateResponse(Guid Id, string Name, string Title, string Goal, string Type);
 
 public sealed record TemplateListResponse(IReadOnlyList<TemplateResponse> Templates, string CorrelationId);
+
 public sealed record LabStepDto(int SequenceOrder, string Title, string Instruction);
+
 public sealed record DraftResponse(
     Guid Id,
     Guid LabId,
@@ -59,14 +61,20 @@ public static class AuthoringEndpoints
         return app;
     }
 
-    public static async Task<IResult> CreateDraftAsync([FromBody] CreateDraftRequest? request, HttpContext context, [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver, AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts, CancellationToken cancellationToken)
+    public static async Task<IResult> CreateDraftAsync(
+        [FromBody] CreateDraftRequest? request,
+        HttpContext context,
+        [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
+        CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
-        var(denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision,
-            AuthoringActions.DraftCreate, null, correlationId, cancellationToken);
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftCreate, null, correlationId, cancellationToken);
 
-        if(denied is not null) return denied;
+        if (denied is not null) return denied;
 
         if (request is null || !Enum.TryParse<LabType>(request.Type, out var type) || !Enum.IsDefined(type))
         {
@@ -105,15 +113,22 @@ public static class AuthoringEndpoints
         };
     }
 
-    public static async Task<IResult> GetDraftAsync(Guid draftId, HttpContext context, [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
-                                                        AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts, CancellationToken cancellationToken)
+    public static async Task<IResult> GetDraftAsync(
+        Guid draftId,
+        HttpContext context,
+        [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
+        CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
         //check authoring access for the requested draft
-        var(denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision, AuthoringActions.DraftRead, new ResourceRef(AuthoringActions.DraftResourceType, draftId.ToString("D")), correlationId, cancellationToken);
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftRead,
+            new ResourceRef(AuthoringActions.DraftResourceType, draftId.ToString("D")), correlationId, cancellationToken);
 
-        if(denied is not null) return denied;
+        if (denied is not null) return denied;
 
         var result = await drafts.GetDraftAsync(actorId, draftId, cancellationToken);
 
@@ -121,23 +136,25 @@ public static class AuthoringEndpoints
         return result switch
         {
             AuthoringResult<LabDraft>.Success success => Results.Ok(ToResponse(success.value, correlationId)),
-            AuthoringResult<LabDraft>.Failure{ code: AuthoringErrorCodes.NotFound } => Error(StatusCodes.Status404NotFound, "draft_not_found", correlationId),
-            AuthoringResult<LabDraft>.Failure{ code: AuthoringErrorCodes.Forbidden } => Error(StatusCodes.Status403Forbidden, "forbidden", correlationId),
+            AuthoringResult<LabDraft>.Failure { code: AuthoringErrorCodes.NotFound } => Error(StatusCodes.Status404NotFound, "draft_not_found", correlationId),
+            AuthoringResult<LabDraft>.Failure { code: AuthoringErrorCodes.Forbidden } => Error(StatusCodes.Status403Forbidden, "forbidden", correlationId),
             _ => Error(StatusCodes.Status500InternalServerError, "internal_error", correlationId)
-        }        ;
+        };
     }
 
-
-        public static async Task<IResult> UpdateDraftAsync(
-        Guid draftId, [FromBody] UpdateDraftRequest? request, HttpContext context,
+    public static async Task<IResult> UpdateDraftAsync(
+        Guid draftId,
+        [FromBody] UpdateDraftRequest? request,
+        HttpContext context,
         [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
-        AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
         CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
-        var (denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision,
-            AuthoringActions.DraftEdit,
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftEdit,
             new ResourceRef(AuthoringActions.DraftResourceType, draftId.ToString("D")),
             correlationId, cancellationToken);
 
@@ -179,12 +196,17 @@ public static class AuthoringEndpoints
         };
     }
 
-    public static async Task<IResult> ListDraftAsync(HttpContext context, [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver, AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts, CancellationToken cancellationToken)
+    public static async Task<IResult> ListDraftAsync(
+        HttpContext context,
+        [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
+        CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
-        var (denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision,
-            AuthoringActions.DraftList, null, correlationId, cancellationToken);
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftList, null, correlationId, cancellationToken);
 
         if (denied is not null) return denied;
 
@@ -204,9 +226,9 @@ public static class AuthoringEndpoints
             _ => Error(StatusCodes.Status500InternalServerError, "internal_error", correlationId)
         };
     }
+
     public static async Task<IResult> ListTemplatesAsync(
         HttpContext context,
-        //IRequestSubjectResolver subjectResolver,
         [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
         AuthoringAccessDecision accessDecision,
         [FromServices] TemplateCatalogService catalog,
@@ -233,7 +255,6 @@ public static class AuthoringEndpoints
     public static async Task<IResult> CopyTemplateAsync(
         Guid templateId,
         HttpContext context,
-        //IRequestSubjectResolver subjectResolver,
         [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
         AuthoringAccessDecision accessDecision,
         [FromServices] DraftService drafts,
@@ -312,6 +333,16 @@ public static class AuthoringEndpoints
         new(t.Id, t.Name, t.Content.Title, t.Content.Goal, t.Content.Type.ToString());
 
     private static DraftResponse ToResponse(LabDraft d, string correlationId) =>
-        new(d.Id, d.SourceTemplateId, d.OwnerId, d.Status.ToString(), d.Version,
-            d.Content.Title, d.Content.Goal, d.Content.Type.ToString(), correlationId);
+        new(
+            d.Id,
+            d.LabId,
+            d.SourceTemplateId,
+            d.OwnerId,
+            d.Status.ToString(),
+            d.Version,
+            d.Content.Title,
+            d.Content.Goal,
+            d.Content.Type.ToString(),
+            d.Content.Steps.Select(s => new LabStepDto(s.SequenceOrder, s.Title, s.Instruction)).ToList(),
+            correlationId);
 }
