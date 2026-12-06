@@ -1,5 +1,6 @@
-// ASN-04 TIM 15 (member 4: authorization), implemented by Team 16 with Team 15's consent
+// ASN-04 TIM 15 (member 4: authorization)
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Results;
 
 namespace Platform.Api.Modules.Assignments.Commands;
 
@@ -8,7 +9,8 @@ namespace Platform.Api.Modules.Assignments.Commands;
 /// The question is answered by the central membership source through <see cref="ICourseEnrollmentCheck"/>
 /// (ASN-05, <c>CourseMembershipEnrollmentCheck</c>), so the rule exists in one place.
 /// The course always comes from the stored assignment, never from the request (StartAttemptService passes it).
-/// Fails closed: an empty ID or an error in the membership source gives <c>false</c>; cancellation passes through.
+/// Fails closed: an empty ID or a membership source that cannot answer gives <c>false</c> (Result Pattern through
+/// <see cref="ExternalCall"/>, no exception handling here).
 /// Group membership and availability are checked later by StartAttemptService.
 /// </summary>
 public sealed class EnrollmentStartAttemptAuthorization(ICourseEnrollmentCheck enrollment) : IStartAttemptAuthorization
@@ -24,13 +26,9 @@ public sealed class EnrollmentStartAttemptAuthorization(ICourseEnrollmentCheck e
             return false;
         }
 
-        try
-        {
-            return await enrollment.IsActiveStudentAsync(studentId, courseId, cancellationToken);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            return false;
-        }
+        var enrolled = await ExternalCall.RunAsync(() =>
+            enrollment.IsActiveStudentAsync(studentId, courseId, cancellationToken));
+
+        return enrolled is Result<bool, ExternalCallError>.Success { Value: true };
     }
 }

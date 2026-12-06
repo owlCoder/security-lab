@@ -4,6 +4,7 @@ using Platform.Assignments.Application;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Enums;
 using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 using Team21.Acc.Api.Groups;
 using Team21.Acc.Core.Common;
 using Team21.Acc.Core.Groups;
@@ -88,7 +89,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
         var visible = await VisibleToAsync(_world.StudentA);
 
         Assert.That(visible, Is.EquivalentTo(new[] { _world.GroupAAssignment.Id, _world.CourseWideAssignment.Id }));
-        var attempt = await StartAsync(_world.GroupAAssignment, _world.StudentA);
+        var attempt = await StartedAsync(_world.GroupAAssignment, _world.StudentA);
         Assert.That(attempt, Is.Not.EqualTo(Guid.Empty));
         Assert.That(_world.Attempts.Started, Is.EqualTo(new[] { (_world.GroupAAssignment.Id, Id(_world.StudentA)) }));
     }
@@ -100,7 +101,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
         var visible = await VisibleToAsync(_world.StudentB);
 
         Assert.That(visible, Is.EquivalentTo(new[] { _world.GroupBAssignment.Id, _world.CourseWideAssignment.Id }));
-        AssertDenied(() => StartAsync(_world.GroupAAssignment, _world.StudentB));
+        await AssertDeniedAsync(() => StartAsync(_world.GroupAAssignment, _world.StudentB));
         Assert.That(_world.Attempts.Started, Is.Empty, "a denied start creates no attempt");
         Assert.That(_world.HiddenLog, Does.Contain((Id(_world.StudentB), _world.GroupAAssignment.Id)));
     }
@@ -111,10 +112,10 @@ public class AssignmentGroupIntegrationTests(bool postgres)
     public async Task CourseWideAssignment_OpenToEnrolledStudentOnly()
     {
         Assert.That(await VisibleToAsync(_world.StudentWithoutGroup), Is.EqualTo(new[] { _world.CourseWideAssignment.Id }));
-        Assert.That(await StartAsync(_world.CourseWideAssignment, _world.StudentWithoutGroup), Is.Not.EqualTo(Guid.Empty));
+        Assert.That(await StartedAsync(_world.CourseWideAssignment, _world.StudentWithoutGroup), Is.Not.EqualTo(Guid.Empty));
 
         Assert.That(await VisibleToAsync(_world.Outsider), Is.Empty);
-        AssertDenied(() => StartAsync(_world.CourseWideAssignment, _world.Outsider));
+        await AssertDeniedAsync(() => StartAsync(_world.CourseWideAssignment, _world.Outsider));
         Assert.That(_world.Attempts.Started.Select(a => a.Student), Is.All.EqualTo(Id(_world.StudentWithoutGroup)));
     }
 
@@ -126,7 +127,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
         var visible = await VisibleToAsync(_world.StudentA);
 
         Assert.That(visible, Does.Not.Contain(_world.ForeignGroupAssignment.Id));
-        AssertDenied(() => StartAsync(_world.ForeignGroupAssignment, _world.StudentA));
+        await AssertDeniedAsync(() => StartAsync(_world.ForeignGroupAssignment, _world.StudentA));
         Assert.That(_world.Attempts.Started, Is.Empty);
     }
 
@@ -136,7 +137,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
     public async Task RemovingMembership_RevokesVisibilityAndStartImmediately()
     {
         Assert.That(await VisibleToAsync(_world.StudentA), Does.Contain(_world.GroupAAssignment.Id));
-        await StartAsync(_world.GroupAAssignment, _world.StudentA);
+        await StartedAsync(_world.GroupAAssignment, _world.StudentA);
 
         await using (var db = new GroupsDbContext(_options))
         {
@@ -145,7 +146,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
         }
 
         Assert.That(await VisibleToAsync(_world.StudentA), Does.Not.Contain(_world.GroupAAssignment.Id));
-        AssertDenied(() => StartAsync(_world.GroupAAssignment, _world.StudentA));
+        await AssertDeniedAsync(() => StartAsync(_world.GroupAAssignment, _world.StudentA));
         Assert.That(_world.Attempts.Started, Has.Count.EqualTo(1), "only the attempt made before the removal");
     }
 
@@ -160,7 +161,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
 
         Assert.That(visible, Is.EqualTo(new[] { _world.CourseWideAssignment.Id }));
         Assert.That(_world.HiddenLog, Does.Contain((Id(_world.StudentA), _world.GroupAAssignment.Id)));
-        AssertDenied(() => StartAsync(_world.GroupAAssignment, _world.StudentA, failing));
+        await AssertDeniedAsync(() => StartAsync(_world.GroupAAssignment, _world.StudentA, failing));
         Assert.That(_world.Attempts.Started, Is.Empty);
     }
 
@@ -172,7 +173,7 @@ public class AssignmentGroupIntegrationTests(bool postgres)
         var legacy = _world.AddAssignment(AssignmentScope.Group, "group-a");
 
         Assert.That(await VisibleToAsync(_world.StudentA), Does.Not.Contain(legacy.Id));
-        AssertDenied(() => StartAsync(legacy, _world.StudentA));
+        await AssertDeniedAsync(() => StartAsync(legacy, _world.StudentA));
         Assert.That(_world.Attempts.Started, Is.Empty);
     }
 
@@ -225,7 +226,8 @@ public class AssignmentGroupIntegrationTests(bool postgres)
         return visible.Select(a => a.Id).ToArray();
     }
 
-    private async Task<Guid> StartAsync(
+    // Team 15 (Result Pattern): StartAttemptService returns every outcome as a value.
+    private async Task<Result<Guid, StartAttemptError>> StartAsync(
         Assignment assignment, Guid student, IGroupMembership? membership = null, CancellationToken ct = default)
     {
         await using var db = new GroupsDbContext(_options);
@@ -244,10 +246,18 @@ public class AssignmentGroupIntegrationTests(bool postgres)
 
     private static AssignmentGroupMembershipAdapter Adapter(GroupsDbContext db) => new(new GroupMembershipReader(db));
 
-    private static void AssertDenied(AsyncTestDelegate start)
+    private async Task<Guid> StartedAsync(Assignment assignment, Guid student)
     {
-        var error = Assert.ThrowsAsync<UnauthorizedAccessException>(start);
-        Assert.That(error!.Message, Is.EqualTo("Access denied."), "same answer for every denial");
+        var result = await StartAsync(assignment, student);
+        Assert.That(result, Is.TypeOf<Result<Guid, StartAttemptError>.Success>(), result.ToString());
+        return ((Result<Guid, StartAttemptError>.Success)result).Value;
+    }
+
+    private static async Task AssertDeniedAsync(Func<Task<Result<Guid, StartAttemptError>>> start)
+    {
+        var result = await start();
+        Assert.That(result, Is.EqualTo(Result<Guid, StartAttemptError>.Fail(StartAttemptError.Forbidden)),
+            "same answer for every denial");
     }
 
     private static string Id(Guid id) => id.ToString("D");
@@ -390,15 +400,15 @@ public class AssignmentGroupIntegrationTests(bool postgres)
     {
         public List<(Guid Assignment, string Student)> Started { get; } = [];
 
-        public ValueTask<Guid?> TryStartAsync(
+        public ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(
             Guid assignmentId, string studentId, string publishedLabRevisionId, int maxAttempts, Guid requestId,
             CancellationToken ct = default)
         {
             if (Started.Count(a => a.Assignment == assignmentId && a.Student == studentId) >= maxAttempts)
-                return ValueTask.FromResult<Guid?>(null);
+                return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached));
 
             Started.Add((assignmentId, studentId));
-            return ValueTask.FromResult<Guid?>(Guid.NewGuid());
+            return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Ok(Guid.NewGuid()));
         }
     }
 }

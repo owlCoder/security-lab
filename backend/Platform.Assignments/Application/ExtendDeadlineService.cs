@@ -51,16 +51,32 @@ public sealed class ExtendDeadlineService
             return await DenyAsync(assignmentId, null, studentId);
         }
 
-        var assignment = await _assignmentRepository.GetByIdAsync(
-            assignmentId, cancellationToken);
+        var loaded = await _assignmentRepository.TryGetByIdAsync(assignmentId, cancellationToken);
+        if (loaded is not Result<Assignment?, ExternalCallError>.Success { Value: var found })
+        {
+            // The storage could not answer: nothing is decided on a guess (503), and nothing about the assignment
+            // is revealed, because nothing was read.
+            await TryAuditAsync(new DeadlineExtensionAuditEntry(
+                DeadlineExtensionAuditOutcome.Failure,
+                assignmentId,
+                CourseId: null,
+                StudentId: null,
+                PreviousDueAtUtc: null,
+                NewDueAtUtc: null,
+                DeadlineExtensionReasonCodes.SaveFailed));
 
-        if (assignment is null)
+            return Result<StudentDeadlineOverride, ExtendDeadlineError>.Fail(ExtendDeadlineError.StorageFailed);
+        }
+
+        if (found is not { } assignment)
         {
             return await DenyAsync(assignmentId, null, studentId);
         }
 
-        if (!await _authorization.CanExtendAsync(
-            actorId, assignment.Id, assignment.CourseId, cancellationToken))
+        // A check that cannot answer denies (fail closed, ACC-05).
+        var allowed = await ExternalCall.RunAsync(() => _authorization.CanExtendAsync(
+            actorId, assignment.Id, assignment.CourseId, cancellationToken));
+        if (allowed is not Result<bool, ExternalCallError>.Success { Value: true })
         {
             return await DenyAsync(assignment.Id, assignment.CourseId, studentId);
         }
@@ -82,8 +98,17 @@ public sealed class ExtendDeadlineService
                 ExtendDeadlineError.Archived);
         }
 
-        if (!await _enrollment.IsActiveStudentAsync(
-            studentId, assignment.CourseId, cancellationToken))
+        var enrolled = await ExternalCall.RunAsync(() => _enrollment.IsActiveStudentAsync(
+            studentId, assignment.CourseId, cancellationToken));
+        if (enrolled is not Result<bool, ExternalCallError>.Success { Value: var isEnrolled })
+        {
+            return await FailAsync(
+                assignment, studentId, null, null,
+                DeadlineExtensionReasonCodes.SaveFailed,
+                ExtendDeadlineError.StorageFailed);
+        }
+
+        if (!isEnrolled)
         {
             return await FailAsync(
                 assignment, studentId, null, null,
@@ -94,8 +119,15 @@ public sealed class ExtendDeadlineService
         var now = _timeProvider.GetUtcNow();
         var newDue = newDueAtUtc.ToUniversalTime();
 
-        var existing = await _store.GetAsync(
-            assignment.Id, studentId, cancellationToken);
+        var read = await _store.TryGetAsync(assignment.Id, studentId, cancellationToken);
+        if (read is not Result<StudentDeadlineOverride?, ExternalCallError>.Success { Value: var existing })
+        {
+            return await FailAsync(
+                assignment, studentId, null, newDue,
+                DeadlineExtensionReasonCodes.SaveFailed,
+                ExtendDeadlineError.StorageFailed);
+        }
+
         var currentDue = assignment.GetEffectiveDueAtUtc(existing?.DueAtUtc);
 
         if (newDue <= currentDue || newDue <= now)

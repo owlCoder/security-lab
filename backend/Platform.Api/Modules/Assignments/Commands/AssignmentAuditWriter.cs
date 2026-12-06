@@ -1,6 +1,7 @@
 // ASN-04 / ASN-06 TIM 15 (member 5: audit and API)
 using System.Globalization;
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Results;
 using Platform.Audit.Contracts;
 
 namespace Platform.Api.Modules.Assignments.Commands;
@@ -71,7 +72,10 @@ public sealed class AssignmentAuditWriter(
         AssignmentAuditRecord record,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(record);
+        if (record is null)
+        {
+            return false;
+        }
 
         var logged = WriteSecurityLog(record);
 
@@ -84,43 +88,44 @@ public sealed class AssignmentAuditWriter(
         var draft = ToCentralDraftOrNull(record);
         if (draft is null)
         {
-            logger.LogError(
+            Alarm(
                 "Assignment audit not recorded centrally: no platform course or no valid record. Action={Action} Outcome={Outcome} CorrelationId={CorrelationId}",
                 record.Action, record.Outcome, CorrelationId);
             return false;
         }
 
-        try
+        // The decision is already made: a cancelled request must not lose its record. The central module is called
+        // through ExternalCall, so its failure is a value here (Result Pattern) and never changes the answer.
+        var written = await ExternalCall.RunAsync(() => central.WriteAsync(draft, CancellationToken.None));
+        switch (written)
         {
-            // The decision is already made: a cancelled request must not lose its record.
-            var result = await central.WriteAsync(draft, CancellationToken.None);
-            if (result.IsRecorded)
-            {
+            case Result<AuditWriteResult, ExternalCallError>.Success { Value.IsRecorded: true }:
                 return true;
-            }
 
-            logger.LogError(
-                "Assignment audit not recorded centrally. Action={Action} Status={Status} Rejection={Rejection} CorrelationId={CorrelationId}",
-                record.Action, result.Status, result.RejectionCode, CorrelationId);
-        }
-        catch (Exception exception)
-        {
-            logger.LogError(
-                exception,
-                "Assignment audit write failed. Action={Action} CorrelationId={CorrelationId}",
-                record.Action, CorrelationId);
-        }
+            case Result<AuditWriteResult, ExternalCallError>.Success { Value: var refused }:
+                Alarm(
+                    "Assignment audit not recorded centrally. Action={Action} Status={Status} Rejection={Rejection} CorrelationId={CorrelationId}",
+                    record.Action, refused.Status, refused.RejectionCode, CorrelationId);
+                return false;
 
-        return false;
+            default:
+                Alarm(
+                    "Assignment audit write failed. Action={Action} CorrelationId={CorrelationId}",
+                    record.Action, CorrelationId);
+                return false;
+        }
     }
 
     /// <summary>
     /// The central draft of a record: <c>access.denied</c> for Denied, otherwise the assignment event type.
     /// Null when the catalog would not accept it (no platform course, no valid identifiers, unknown reason).
     /// </summary>
-    public static AuditEventDraft? ToCentralDraftOrNull(AssignmentAuditRecord record)
+    public static AuditEventDraft? ToCentralDraftOrNull(AssignmentAuditRecord? record)
     {
-        ArgumentNullException.ThrowIfNull(record);
+        if (record is null)
+        {
+            return null;
+        }
 
         if (record.Outcome == AuditOutcome.Denied)
         {
@@ -152,8 +157,9 @@ public sealed class AssignmentAuditWriter(
         DeadlineExtensionAuditEntry entry,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(entry);
-        return TryWriteAsync(FromDeadlineEntry(entry), cancellationToken);
+        return entry is null
+            ? ValueTask.FromResult(false)
+            : TryWriteAsync(FromDeadlineEntry(entry), cancellationToken);
     }
 
     public static AssignmentAuditRecord FromDeadlineEntry(DeadlineExtensionAuditEntry entry) => new(
@@ -199,9 +205,17 @@ public sealed class AssignmentAuditWriter(
         ? NoCorrelation
         : correlation.CorrelationId!;
 
+    // Technical alarm for operations. A broken log sink is a value (ExternalCall), never an exception here.
+    private void Alarm(string message, params object?[] values) =>
+        ExternalCall.Run(() =>
+        {
+            logger.LogError(message, values);
+            return true;
+        });
+
     private bool WriteSecurityLog(AssignmentAuditRecord record)
     {
-        try
+        var logged = ExternalCall.Run(() =>
         {
             var level = record.Outcome == AuditOutcome.Success ? LogLevel.Information : LogLevel.Warning;
 
@@ -220,20 +234,22 @@ public sealed class AssignmentAuditWriter(
                 CorrelationId,
                 record.AssignmentId,
                 record.CourseId ?? "-",
-                record.StudentId ?? "-",
+                AccountIdOrDash(record.StudentId),
                 IsCode(record.ReasonCode) ? record.ReasonCode : "-",
                 Timestamp(record.PreviousDueAtUtc),
                 Timestamp(record.NewDueAtUtc),
                 record.AttemptId?.ToString("D") ?? "-");
 
             return true;
-        }
-        catch (Exception)
-        {
-            // A broken log sink must not change the use case; the caller gets false.
-            return false;
-        }
+        });
+
+        // A broken log sink must not change the use case; the caller gets false.
+        return logged is Result<bool, ExternalCallError>.Success { Value: true };
     }
+
+    // Only an account GUID goes to the security log, never an index number or other personal data.
+    private static string AccountIdOrDash(string? value) =>
+        Guid.TryParse(value, out var id) && id != Guid.Empty ? id.ToString("D") : "-";
 
     private static string Timestamp(DateTimeOffset? value) =>
         value?.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) ?? "-";

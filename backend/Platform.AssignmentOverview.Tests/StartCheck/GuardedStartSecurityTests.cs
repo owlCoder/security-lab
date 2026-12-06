@@ -11,6 +11,7 @@ using Platform.Assignments.Application;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Enums;
 using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 using Platform.Assignments.Infrastructure;
 
 namespace Platform.AssignmentOverview.Tests.StartCheck;
@@ -644,38 +645,40 @@ public sealed class GuardedStartSecurityTests
         });
     }
 
-    // P4-T06: limit pokušaja (pravilo tima 15, ne menjamo ga). Nema "Started" rezultata, ništa novo nije upisano.
+    // P4-T06: limit pokušaja (pravilo tima 15). Nema "Started" rezultata, ništa novo nije upisano.
+    // Tim 15 (Result Pattern): odbijanje je vrednost sa kodom attempt_limit_reached, ne izuzetak.
     [Test]
-    public void Start_WhenAttemptLimitReached_ReturnsNoStartedResult()
+    public async Task Start_WhenAttemptLimitReached_ReturnsNoStartedResult()
     {
         _attempts.LimitReached = true;
         var service = Build(_groups);
 
-        Assert.ThrowsAsync<InvalidOperationException>(
-            async () => await service.StartAttemptAsync(_prerequisite.Id, Ana, Guid.NewGuid()));
+        var result = await service.StartAttemptAsync(_prerequisite.Id, Ana, Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
+            Assert.That(result.IsStarted, Is.False);
+            Assert.That(result.ReasonCode, Is.EqualTo(StartAttemptReasonCodes.AttemptLimitReached));
             Assert.That(_attempts.StartCalls, Is.EqualTo(1), "limit odlučuje skladište tima 15");
             Assert.That(_attempts.Persisted, Is.EqualTo(0));
         });
     }
 
-    // P4-T07: skladište pokušaja pukne. Izuzetak izlazi netaknut, nema lažnog uspeha.
+    // P4-T07: skladište pokušaja ne može da odgovori. Tim 15 (Result Pattern): to je vrednost
+    // storage_unavailable (API 503), nema lažnog uspeha.
     // Napomena: lažnjak ne može da dokaže rollback prave baze; to je posao testa nad PostgreSQL-om (celina 5).
     [Test]
-    public void Start_WhenAttemptStoreThrows_DoesNotReportStarted()
+    public async Task Start_WhenAttemptStoreUnavailable_DoesNotReportStarted()
     {
-        var error = new TimeoutException("attempt store down");
-        _attempts.Error = error;
+        _attempts.Unavailable = true;
         var service = Build(_groups);
 
-        var thrown = Assert.ThrowsAsync<TimeoutException>(
-            async () => await service.StartAttemptAsync(_prerequisite.Id, Ana, Guid.NewGuid()));
+        var result = await service.StartAttemptAsync(_prerequisite.Id, Ana, Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
-            Assert.That(thrown, Is.SameAs(error));
+            Assert.That(result.IsStarted, Is.False);
+            Assert.That(result.ReasonCode, Is.EqualTo(StartAttemptReasonCodes.StorageUnavailable));
             Assert.That(_attempts.StartCalls, Is.EqualTo(1));
             Assert.That(_attempts.Persisted, Is.EqualTo(0));
         });
@@ -724,26 +727,28 @@ public sealed class GuardedStartSecurityTests
     // (Nedostupna dodela je već pokrivena testom
     // GuardedStartAttemptServiceTests.Start_WhenPrerequisiteMetButAssignmentNotYetAvailable_InnerServiceStillDenies.)
     [Test]
-    public void Start_WhenInnerServiceRejects_DoesNotReportStarted()
+    public async Task Start_WhenInnerServiceRejects_DoesNotReportStarted()
     {
         _innerAuthorization.Allow = false;
         var service = Build(_groups);
 
-        Assert.ThrowsAsync<UnauthorizedAccessException>(
-            async () => await service.StartAttemptAsync(_prerequisite.Id, Ana, Guid.NewGuid()));
+        var result = await service.StartAttemptAsync(_prerequisite.Id, Ana, Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
+            Assert.That(result.IsStarted, Is.False);
+            Assert.That(result.ReasonCode, Is.EqualTo(PrerequisiteReasonCodes.AccessDenied));
             Assert.That(_innerAuthorization.Calls, Is.EqualTo(1));
             Assert.That(_attempts.StartCalls, Is.EqualTo(0));
             Assert.That(_attempts.Persisted, Is.EqualTo(0));
         });
     }
 
-    // P4-T11 (završni pregled): ni sama dodela ne može da se učita (repozitorijum tima 15 pukne). Izuzetak izlazi
-    // netaknut i ne postaje "odbijeno" ni "nema dodele"; autorizacija, vidljivost, preduslovi i pokušaj se ne diraju.
+    // P4-T11 (završni pregled): ni sama dodela ne može da se učita (repozitorijum tima 15 pukne). Tim 15 (Result
+    // Pattern): to je vrednost storage_unavailable (API 503), ne "odbijeno" ni "nema dodele"; autorizacija,
+    // vidljivost, preduslovi i pokušaj se ne diraju.
     [Test]
-    public void Start_WhenAssignmentRepositoryThrows_PropagatesError_AndTouchesNothingElse()
+    public async Task Start_WhenAssignmentRepositoryFails_IsStorageUnavailable_AndTouchesNothingElse()
     {
         var error = new TimeoutException("assignment storage down");
         var authorization = new CourseStartAuthorization(Course);
@@ -762,12 +767,12 @@ public sealed class GuardedStartSecurityTests
             new AssignmentPrerequisiteGate(_store, _outcomes),
             new StartAttemptService(repository, _attempts, _innerAuthorization, _groups));
 
-        var thrown = Assert.ThrowsAsync<TimeoutException>(
-            async () => await service.StartAttemptAsync(_groupLocked.Id, Marko, Guid.NewGuid()));
+        var result = await service.StartAttemptAsync(_groupLocked.Id, Marko, Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
-            Assert.That(thrown, Is.SameAs(error));
+            Assert.That(result.IsStarted, Is.False);
+            Assert.That(result.ReasonCode, Is.EqualTo(StartAttemptReasonCodes.StorageUnavailable));
             Assert.That(repository.Calls, Is.EqualTo(1));
             Assert.That(authorization.Calls, Is.EqualTo(0), "autorizacija");
             Assert.That(list.Calls, Is.EqualTo(0), "ASN-02 lista");
@@ -917,8 +922,8 @@ public sealed class GuardedStartSecurityTests
             => ValueTask.FromException<bool>(_error);
     }
 
-    // Skladište pokušaja: broji pozive i upise. Result = null znači "limit dostignut, ništa nije upisano"
-    // (ugovor IAttemptStore tima 15); Error glumi pad baze. Ovo je lažnjak: ne dokazuje rollback prave baze.
+    // Skladište pokušaja: broji pozive i upise. LimitReached i Unavailable su vrednosti (ugovor IAttemptStore
+    // tima 15, Result Pattern); Unavailable glumi pad baze. Ovo je lažnjak: ne dokazuje rollback prave baze.
     private sealed class CountingAttemptStore : IAttemptStore
     {
         public int StartCalls { get; private set; }
@@ -927,9 +932,9 @@ public sealed class GuardedStartSecurityTests
 
         public bool LimitReached { get; set; }
 
-        public Exception? Error { get; set; }
+        public bool Unavailable { get; set; }
 
-        public ValueTask<Guid?> TryStartAsync(
+        public ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(
             Guid assignmentId,
             string studentId,
             string publishedLabRevisionId,
@@ -939,18 +944,18 @@ public sealed class GuardedStartSecurityTests
         {
             StartCalls++;
 
-            if (Error is not null)
+            if (Unavailable)
             {
-                return ValueTask.FromException<Guid?>(Error);
+                return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.Unavailable));
             }
 
             if (LimitReached)
             {
-                return ValueTask.FromResult<Guid?>(null);
+                return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached));
             }
 
             Persisted++;
-            return ValueTask.FromResult<Guid?>(Guid.NewGuid());
+            return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Ok(Guid.NewGuid()));
         }
     }
 

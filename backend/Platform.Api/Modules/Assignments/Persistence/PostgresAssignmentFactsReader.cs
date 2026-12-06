@@ -15,8 +15,8 @@ public sealed class PostgresAssignmentFactsReader(
     public async ValueTask<AssignmentFacts?> GetAsync(
         Guid assignmentId, string studentId, CancellationToken cancellationToken = default)
     {
-        if (assignmentId == Guid.Empty) throw new ArgumentException("Assignment ID is required.", nameof(assignmentId));
-        if (!PrincipalId.IsValid(studentId)) throw new ArgumentException("Student ID is invalid.", nameof(studentId));
+        // Result Pattern (ASN-04 / ASN-06 TIM 15): an ID that cannot exist has no facts; nothing is thrown.
+        if (assignmentId == Guid.Empty || !PrincipalId.IsValid(studentId)) return null;
 
         await using var command = dataSource.CreateCommand("""
             SELECT a.course_id, a.group_id, a.scope, a.published_lab_revision_id, a.available_from_utc,

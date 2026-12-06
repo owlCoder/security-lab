@@ -9,8 +9,8 @@ public sealed class PostgresAttemptCounter(NpgsqlDataSource dataSource) : IAttem
 {
     public async ValueTask<int> CountAsync(Guid assignmentId, string studentId, CancellationToken cancellationToken = default)
     {
-        if (assignmentId == Guid.Empty) throw new ArgumentException("Assignment ID is required.", nameof(assignmentId));
-        if (!PrincipalId.IsValid(studentId)) throw new ArgumentException("Student ID is invalid.", nameof(studentId));
+        // Result Pattern (ASN-04 / ASN-06 TIM 15): an ID that cannot exist has no facts; nothing is thrown.
+        if (assignmentId == Guid.Empty || !PrincipalId.IsValid(studentId)) return 0;
         await using var command = dataSource.CreateCommand("""
             SELECT attempts_used FROM assignments.attempt_counters
             WHERE assignment_id = @assignment AND student_id = @student;
