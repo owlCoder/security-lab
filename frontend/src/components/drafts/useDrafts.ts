@@ -16,5 +16,6 @@ export function useDrafts(gateway: DraftsGateway) {
     createError: creator.createError,
     create: creator.create,
     clearCreateError: creator.clearError,
+    refresh: list.refresh,
   }
 }

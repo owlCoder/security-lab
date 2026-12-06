@@ -38,6 +38,7 @@ export interface EditTaskFormProps {
   /** Identifier selected by the calling task list; never editable by the user. */
   taskId: string
   onClose?: () => void
+  onSaved?: () => void | Promise<void>
 }
 
 function isValidLabType(value: unknown): value is typeof LAB_TYPES[number] {
@@ -80,7 +81,7 @@ function validateServerTask(taskId: string, data: unknown): TaskData {
   }
 }
 
-export function EditTaskForm({ taskId, onClose }: EditTaskFormProps) {
+export function EditTaskForm({ taskId, onClose, onSaved }: EditTaskFormProps) {
   const [task, setTask] = useState<TaskData>(() => emptyTask(taskId))
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -159,6 +160,7 @@ export function EditTaskForm({ taskId, onClose }: EditTaskFormProps) {
     }
 
     setSaving(true)
+    let saved = false
     try {
       const body = {
         title,
@@ -192,11 +194,14 @@ export function EditTaskForm({ taskId, onClose }: EditTaskFormProps) {
       setTask(updated)
       setLoaded(true)
       setSuccess('Izmene su uspešno sačuvane.')
+      saved = true
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Čuvanje nije uspelo. Izmene nisu potvrđene.')
     } finally {
       setSaving(false)
     }
+
+    if (saved) await onSaved?.()
   }
 
   if (loading) return <p role="status">Učitavanje zadatka...</p>

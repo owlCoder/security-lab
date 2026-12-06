@@ -14,7 +14,7 @@ type Props = {
 
 export default function DraftsPage({ gateway }: Props) {
   const {
-    drafts, loadState, loadError, creating, createError, create, reload, clearCreateError,
+    drafts, loadState, loadError, creating, createError, create, reload, refresh, clearCreateError,
   } = useDrafts(gateway)
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -110,6 +110,10 @@ export default function DraftsPage({ gateway }: Props) {
         <EditTaskForm
           taskId={editId}
           onClose={() => setEditId(null)}
+          onSaved={async () => {
+            await refresh()
+            setEditId(null)
+          }}
         />
       )}
     </section>
