@@ -1,11 +1,13 @@
-// ASN-04 TIM 15 (member 1: attempt store), Development only, implemented by Team 16 with Team 15's consent
+// ASN-04 TIM 15 (member 1: attempt store), Development only
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Results;
+using Platform.Assignments.Domain.ValueObjects;
 
 namespace Platform.Api.Modules.Assignments.Commands;
 
 /// <summary>
-/// Development-only <see cref="IAttemptStore"/> kept in memory, until member 1 adds the database store.
-/// It keeps the port contract:
+/// Development-only <see cref="IAttemptStore"/> kept in memory, used when no ConnectionStrings:Assignments is set
+/// (with it, <c>PostgresAttemptStore</c> is used). It keeps the port contract:
 /// <list type="bullet">
 /// <item>the limit check and the new attempt are one step under a lock, so two parallel requests cannot both
 /// take the last slot (ASN-04: above <c>MaxAttempts</c> nothing is created);</item>
@@ -13,7 +15,7 @@ namespace Platform.Api.Modules.Assignments.Commands;
 /// (ATT-01, double click); the same key from another student or for another assignment never returns
 /// someone else's attempt.</item>
 /// </list>
-/// Data is lost on restart. Outside Development the host keeps <see cref="UnavailableAttemptStore"/> (503).
+/// Every outcome is a Result value. Data is lost on restart.
 /// </summary>
 public sealed class DevelopmentAttemptStore : IAttemptStore
 {
@@ -21,7 +23,7 @@ public sealed class DevelopmentAttemptStore : IAttemptStore
     private readonly Dictionary<(Guid AssignmentId, string StudentId), int> _counts = [];
     private readonly Dictionary<(Guid AssignmentId, string StudentId, Guid RequestId), Guid> _byRequest = [];
 
-    public ValueTask<Guid?> TryStartAsync(
+    public ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(
         Guid assignmentId,
         string studentId,
         string publishedLabRevisionId,
@@ -29,25 +31,29 @@ public sealed class DevelopmentAttemptStore : IAttemptStore
         Guid requestId,
         CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        if (assignmentId == Guid.Empty || requestId == Guid.Empty || !PrincipalId.IsValid(studentId) ||
+            string.IsNullOrWhiteSpace(publishedLabRevisionId) || maxAttempts < 1)
+        {
+            return Answer(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.InvalidRequest));
+        }
 
         lock (_gate)
         {
             if (_byRequest.TryGetValue((assignmentId, studentId, requestId), out var existing))
             {
-                return ValueTask.FromResult<Guid?>(existing);
+                return Answer(Result<Guid, AttemptStoreError>.Ok(existing));
             }
 
             var used = _counts.GetValueOrDefault((assignmentId, studentId));
             if (used >= maxAttempts)
             {
-                return ValueTask.FromResult<Guid?>(null);
+                return Answer(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached));
             }
 
             var attemptId = Guid.NewGuid();
             _counts[(assignmentId, studentId)] = used + 1;
             _byRequest[(assignmentId, studentId, requestId)] = attemptId;
-            return ValueTask.FromResult<Guid?>(attemptId);
+            return Answer(Result<Guid, AttemptStoreError>.Ok(attemptId));
         }
     }
 
@@ -58,4 +64,7 @@ public sealed class DevelopmentAttemptStore : IAttemptStore
             return _counts.GetValueOrDefault((assignmentId, studentId));
         }
     }
+
+    private static ValueTask<Result<Guid, AttemptStoreError>> Answer(Result<Guid, AttemptStoreError> result) =>
+        ValueTask.FromResult(result);
 }

@@ -81,12 +81,12 @@ public sealed class StelaAssignmentStoragePostgresTests
         var aboveLimit = await attempts.TryStartAsync(assignment.Id, Student, assignment.PublishedLabRevisionId, 2, Guid.NewGuid());
         var used = await counter.CountAsync(assignment.Id, Student);
 
-        Assert.That(first, Is.Not.Null);
+        Assert.That(first, Is.TypeOf<Result<Guid, AttemptStoreError>.Success>());
         Assert.Multiple(() =>
         {
             Assert.That(retry, Is.EqualTo(first));
-            Assert.That(second, Is.Not.Null.And.Not.EqualTo(first));
-            Assert.That(aboveLimit, Is.Null);
+            Assert.That(second, Is.TypeOf<Result<Guid, AttemptStoreError>.Success>().And.Not.EqualTo(first));
+            Assert.That(aboveLimit, Is.EqualTo(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached)));
             Assert.That(used, Is.EqualTo(2));
         });
     }
@@ -101,13 +101,43 @@ public sealed class StelaAssignmentStoragePostgresTests
             await attempts.TryStartAsync(
                 assignment.Id, Student, assignment.PublishedLabRevisionId, 3, Guid.NewGuid())));
         var used = await counter.CountAsync(assignment.Id, Student);
-        var distinctStarted = started.Where(id => id is not null).Distinct().Count();
+        var startedIds = started.OfType<Result<Guid, AttemptStoreError>.Success>().Select(success => success.Value).ToList();
+        var distinctStarted = startedIds.Distinct().Count();
 
         Assert.Multiple(() =>
         {
-            Assert.That(started.Count(id => id is not null), Is.EqualTo(3));
+            Assert.That(startedIds, Has.Count.EqualTo(3));
+            Assert.That(started.Except(started.OfType<Result<Guid, AttemptStoreError>.Success>()),
+                Has.All.EqualTo(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached)));
             Assert.That(distinctStarted, Is.EqualTo(3));
             Assert.That(used, Is.EqualTo(3));
+        });
+    }
+
+    // Result Pattern: invalid input and a database that cannot answer are values, nothing is created.
+    [Test]
+    public async Task Attempt_store_answers_invalid_input_and_a_broken_database_with_a_value()
+    {
+        var assignment = NewAssignment(maxAttempts: 1);
+        await repository.AddAsync(assignment);
+        await using var broken = NpgsqlDataSource.Create(
+            new NpgsqlConnectionStringBuilder(database.GetConnectionString()) { Database = "missing_" + Guid.NewGuid().ToString("N") }
+                .ConnectionString);
+
+        var invalid = await attempts.TryStartAsync(assignment.Id, "bad id", assignment.PublishedLabRevisionId, 1, Guid.NewGuid());
+        var unavailable = await new PostgresAttemptStore(broken, TimeProvider.System)
+            .TryStartAsync(assignment.Id, Student, assignment.PublishedLabRevisionId, 1, Guid.NewGuid());
+        IDeadlineExtensionStore deadlines = new PostgresDeadlineExtensionStore(
+            broken, new RecordingTransactionalAudit(), new FixedCorrelation());
+        var read = await deadlines.TryGetAsync(assignment.Id, Student);
+        var used = await counter.CountAsync(assignment.Id, Student);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(invalid, Is.EqualTo(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.InvalidRequest)));
+            Assert.That(unavailable, Is.EqualTo(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.Unavailable)));
+            Assert.That(read, Is.EqualTo(Result<StudentDeadlineOverride?, ExternalCallError>.Fail(ExternalCallError.Unavailable)));
+            Assert.That(used, Is.Zero);
         });
     }
 

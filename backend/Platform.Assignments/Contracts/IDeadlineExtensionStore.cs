@@ -1,4 +1,5 @@
 using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 
 namespace Platform.Assignments.Contracts;
 
@@ -21,6 +22,15 @@ public interface IDeadlineExtensionStore
         Guid assignmentId,
         string studentId,
         CancellationToken cancellationToken = default);
+
+    // ASN-06 TIM 15 (member 5): the read used by ExtendDeadlineService, as a Result. Success with null: no
+    // individual deadline. Failure: the store could not answer, so no extension is decided on a guess.
+    // The default turns a failing GetAsync (including test doubles of other teams) into a value at the boundary.
+    ValueTask<Result<StudentDeadlineOverride?, ExternalCallError>> TryGetAsync(
+        Guid assignmentId,
+        string studentId,
+        CancellationToken cancellationToken = default) =>
+        ExternalCall.RunAsync(() => GetAsync(assignmentId, studentId, cancellationToken));
 
     /// <summary>
     /// Stores the individual deadline and its audit entry as one unit: both or neither

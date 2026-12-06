@@ -1,22 +1,44 @@
 using Npgsql;
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Results;
 using Platform.Assignments.Domain.ValueObjects;
 
 namespace Platform.Api.Modules.Assignments.Persistence;
 
-/// <summary>Atomically creates an attempt only while the student's limit has not been reached.</summary>
+/// <summary>
+/// Atomically creates an attempt only while the student's limit has not been reached.
+/// Every outcome is a Result value: invalid input and the limit are checked here, and a database that cannot
+/// answer becomes <see cref="AttemptStoreError.Unavailable"/> at the boundary (<see cref="ExternalCall"/>);
+/// the transaction is then not committed, so nothing is created.
+/// </summary>
 public sealed class PostgresAttemptStore(NpgsqlDataSource dataSource, TimeProvider timeProvider) : IAttemptStore
 {
-    public async ValueTask<Guid?> TryStartAsync(
+    public async ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(
         Guid assignmentId, string studentId, string publishedLabRevisionId, int maxAttempts, Guid requestId,
         CancellationToken cancellationToken = default)
     {
-        if (assignmentId == Guid.Empty || requestId == Guid.Empty)
-            throw new ArgumentException("Assignment and request IDs are required.");
-        if (!PrincipalId.IsValid(studentId)) throw new ArgumentException("Student ID is invalid.", nameof(studentId));
-        ArgumentException.ThrowIfNullOrWhiteSpace(publishedLabRevisionId);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1);
+        if (assignmentId == Guid.Empty || requestId == Guid.Empty || !PrincipalId.IsValid(studentId) ||
+            string.IsNullOrWhiteSpace(publishedLabRevisionId) || maxAttempts < 1)
+        {
+            return Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.InvalidRequest);
+        }
 
+        var stored = await ExternalCall.RunAsync(() =>
+            StartInDatabaseAsync(assignmentId, studentId, publishedLabRevisionId, maxAttempts, requestId, cancellationToken));
+
+        return stored switch
+        {
+            Result<Guid?, ExternalCallError>.Success { Value: { } attemptId } => Result<Guid, AttemptStoreError>.Ok(attemptId),
+            Result<Guid?, ExternalCallError>.Success => Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached),
+            _ => Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.Unavailable)
+        };
+    }
+
+    // Null: the limit is reached and nothing was created.
+    private async ValueTask<Guid?> StartInDatabaseAsync(
+        Guid assignmentId, string studentId, string publishedLabRevisionId, int maxAttempts, Guid requestId,
+        CancellationToken cancellationToken)
+    {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var ensure = new NpgsqlCommand("""

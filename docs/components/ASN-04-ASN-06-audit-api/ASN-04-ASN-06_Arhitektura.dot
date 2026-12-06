@@ -1,7 +1,7 @@
 digraph ARCH {
   rankdir=TB; compound=true; nodesep=0.35; ranksep=0.55; newrank=true;
   fontname="Helvetica"; node [fontname="Helvetica", fontsize=10, shape=box, style="rounded,filled"]; edge [fontname="Helvetica", fontsize=9, color="#334155"];
-  label="Arhitektura - Celina 5 (Audit i API) za ASN-04 i ASN-06\nplavo = moj deo, sivo isprekidano = saradnici, narandzasto = drugi timovi / platforma"; labelloc=t; fontsize=14;
+  label="Arhitektura - ASN-04 i ASN-06, Tim 15, Celina 5 (Audit i API)\nplavo = moj deo (clan 5), zeleno = saradnici iz Tima 15, sivo isprekidano = drugi timovi, narandzasto = platforma\nResult Pattern: nijedan sloj Tima 15 ne baca i ne hvata izuzetke; jedina granica je ExternalCall"; labelloc=t; fontsize=13;
 
   CLIENT [label="Frontend (React) / HTTP klijent", fillcolor="#fef3c7", color="#b45309"];
 
@@ -13,31 +13,40 @@ digraph ARCH {
       SUBJ [label="AssignmentCommandSubjectProvider\nsubjekat samo iz sesije", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
       POL  [label="AssignmentAttemptStartPolicy\nAssignmentDeadlineExtendPolicy", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
     }
-    subgraph cluster_ctrl { label="Controllers/Assignments"; color="#1d4ed8";
-      AC [label="AssignmentAttemptsController\nPOST /api/assignments/{id}/attempts", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
-      DC [label="DeadlineExtensionsController\nPOST /api/assignments/{id}/deadline-extensions", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+    subgraph cluster_ctrl { label="Controllers/Assignments (moj deo)"; color="#1d4ed8";
+      AC [label="AssignmentAttemptsController\nPOST /api/assignments/{id}/attempts\nkod razloga -> HTTP", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+      DC [label="DeadlineExtensionsController\nPOST /api/assignments/{id}/deadline-extensions\nExtendDeadlineError -> HTTP", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
     }
     subgraph cluster_cmd { label="Modules/Assignments/Commands"; color="#1d4ed8";
-      INP [label="AssignmentCommandInput\nIdempotency-Key, strogi JSON,\nrok sa vremenskom zonom", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+      INP [label="AssignmentCommandInput\nIdempotency-Key, strogi JSON (4 KB),\nrok sa vremenskom zonom", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
       ACT [label="AssignmentRequestActor\n(scoped, akter iz sesije)", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
-      AW  [label="AssignmentAuditWriter\nIAssignmentAuditWriter +\nIDeadlineExtensionAuditWriter", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
-      FC  [label="Fail-closed podrazumevani portovi\nDenyAll* / Unavailable*", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+      AW  [label="AssignmentAuditWriter + AssignmentAuditDrafts\nIAssignmentAuditWriter, IDeadlineExtensionAuditWriter", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+      MOD [label="AssignmentCommandsModule\n(registracija; Development / produkcija)", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+      AUTH4 [label="Modules/AssignmentsAccess (clan 4)\nAccessStartAttemptAuthorization\nAccessDeadlineExtensionAuthorization\n(IAccessDecision, Identity, clanstvo)", fillcolor="#dcfce7", color="#15803d"];
+      DEV [label="DevelopmentAttemptStore\nDevelopmentDeadlineExtensionStore\n(clan 1, samo Development)", fillcolor="#dcfce7", color="#15803d"];
+      FC  [label="DenyAll* / Unavailable*\n(fail closed; deny bez AddAssignmentsAccess,\n503 kao vrednost)", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+    }
+    subgraph cluster_pg { label="Modules/Assignments/Persistence (clan 1)"; color="#15803d";
+      PG [label="PostgresAssignmentRepository\nPostgresAttemptStore\nPostgresDeadlineExtensionStore\n(uz ConnectionStrings:Assignments)", fillcolor="#dcfce7", color="#15803d"];
     }
   }
 
-  subgraph cluster_asn { label="Platform.Assignments (domen i use-case-ovi)"; color="#64748b"; style="rounded,dashed";
-    SA [label="StartAttemptService (clan 2)", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
-    ED [label="ExtendDeadlineService (clan 3)", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
-    PORTS [label="Portovi: IAttemptStore, IDeadlineExtensionStore,\nIStartAttemptAuthorization, IDeadlineExtensionAuthorization", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
-    DOM [label="Assignment (MaxAttempts),\nStudentDeadlineOverride (clan 1)", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
+  subgraph cluster_asn { label="Platform.Assignments (domen i use-case-ovi, Tim 15)"; color="#15803d"; style="rounded";
+    SA [label="StartAttemptService (clan 2)\nResult<Guid, StartAttemptError>", fillcolor="#dcfce7", color="#15803d"];
+    ED [label="ExtendDeadlineService (clan 3)\nResult<StudentDeadlineOverride, ExtendDeadlineError>", fillcolor="#dcfce7", color="#15803d"];
+    PORTS [label="Portovi: IAssignmentRepository.TryGetByIdAsync, IAttemptStore (Result),\nIDeadlineExtensionStore.TryGetAsync / SaveAsync (DeadlineSaveOutcome),\nIStartAttemptAuthorization, IDeadlineExtensionAuthorization", fillcolor="#dcfce7", color="#15803d"];
+    RES [label="Result<TValue, TError> + ExternalCall\n(jedina granica: izuzetak biblioteke\nili tudjeg modula -> vrednost)", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+    DOM [label="Assignment (MaxAttempts, rok),\nStudentDeadlineOverride.Create (Result)", fillcolor="#dcfce7", color="#15803d"];
   }
 
-  subgraph cluster_ext { label="Drugi moduli i timovi"; color="#b45309"; style="rounded";
-    AUD  [label="Platform.Audit (Tim 12)\nIAuditWriter, ICorrelationContext", fillcolor="#fef3c7", color="#b45309"];
-    LOG  [label="ILogger\nbezbednosni log", fillcolor="#fef3c7", color="#b45309"];
-    IDN  [label="Platform.Identity\nISessionManager", fillcolor="#fef3c7", color="#b45309"];
-    AUTHZ [label="IAccessDecision adapteri (clan 4)", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
-    DB   [label="PostgreSQL adapteri, migracije,\nseed (clan 1)", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
+  subgraph cluster_ext { label="Drugi timovi i platforma"; color="#64748b"; style="rounded,dashed";
+    GUARD [label="GuardedStartAttemptService (Tim 16, ASN-07)\nprovera preduslova pre starta", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
+    LOOK [label="AssignmentLookupService (Tim 13, ASN-05)\nvidljivost dodele", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
+    MEM [label="IAccessDecision (ACC-05), IMembershipReader,\nIAccountStatusReader (Identity)", fillcolor="#f1f5f9", color="#64748b", style="rounded,filled,dashed"];
+    AUD [label="Platform.Audit (Tim 12)\nIAuditWriter, ITransactionalAuditWriter,\nICorrelationContext", fillcolor="#fef3c7", color="#b45309"];
+    LOG [label="ILogger - bezbednosni log", fillcolor="#fef3c7", color="#b45309"];
+    IDN [label="Platform.Identity\nISessionManager", fillcolor="#fef3c7", color="#b45309"];
+    DB  [label="PostgreSQL\nsema assignments", shape=cylinder, fillcolor="#fef9c3", color="#a16207"];
   }
 
   CLIENT -> CORR -> CSRF -> ACC;
@@ -46,14 +55,23 @@ digraph ARCH {
   ACC -> AC; ACC -> DC;
   AC -> INP; DC -> INP;
   AC -> ACT; DC -> ACT;
-  AC -> SA [label="use-case"]; DC -> ED [label="use-case"];
+  AC -> GUARD [label="ASN-04 kroz ASN-07"];
+  GUARD -> LOOK; GUARD -> SA [label="Result"];
+  DC -> ED [label="use-case"];
   AC -> AW; DC -> AW;
-  ED -> AW [label="Denied / Failure\n(port)"];
+  ED -> AW [label="Denied / Failure (port)"];
   AW -> ACT [label="akter"];
-  AW -> AUD [label="access.denied"];
-  AW -> LOG [label="sve ishode"];
+  AW -> AUD [label="attempt.started,\ndeadline.extended (Failure),\naccess.denied"];
+  AW -> LOG [label="svi ishodi"];
   SA -> PORTS; ED -> PORTS; SA -> DOM; ED -> DOM;
+  SA -> RES [style=dotted]; ED -> RES [style=dotted]; AW -> RES [style=dotted];
+  AUTH4 -> PORTS [style=dashed, label="implementira"];
+  AUTH4 -> MEM;
+  DEV -> PORTS [style=dashed, label="implementira\n(Development)"];
+  PG -> PORTS [style=dashed, label="implementira\n(baza)"];
   FC -> PORTS [style=dashed, label="podrazumevano\n(deny / 503)"];
-  AUTHZ -> PORTS [style=dashed, label="implementira"];
-  DB -> PORTS [style=dashed, label="implementira"];
+  PG -> DB;
+  PG -> AUD [label="deadline.extended u\nistoj transakciji (D3)"];
+  DEV -> AUD [label="zapis pre cuvanja roka"];
+  MOD -> AUTH4 [style=dotted]; MOD -> DEV [style=dotted]; MOD -> FC [style=dotted];
 }

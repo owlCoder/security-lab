@@ -19,6 +19,7 @@ using Platform.Assignments.Domain.Results;
 namespace Platform.Tests.Assignments;
 
 // ASN-04 / ASN-06 TIM 15 (member 4: authorization)
+// Team 15 Result Pattern: the services return every outcome as a value (no exceptions).
 // The real StartAttemptService (ASN-04) and the real ExtendDeadlineService (ASN-06) are wired to the
 // real authorization adapters, the real platform access engine (DefaultDenyAccessDecision with the
 // real course role policies) and the real membership check. Only the storage (assignments, attempts,
@@ -37,43 +38,42 @@ public sealed class AssignmentsAccessServiceIntegrationTests
         var student = f.AddAccount();
         f.AddMember(student, f.CourseId, CourseRole.Student);
 
-        var attemptId = await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid());
+        var attempt = await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
-            Assert.That(attemptId, Is.Not.EqualTo(Guid.Empty));
+            Assert.That(attempt, Is.TypeOf<Result<Guid, StartAttemptError>.Success>());
             Assert.That(f.Attempts.AttemptCount, Is.EqualTo(1));
         });
     }
 
     [Test]
     [Property("RequirementId", "ASN-04")]
-    public void StartAttempt_WhenStudentOfAnotherCourse_IsDeniedAndNoAttemptIsCreated()
+    public async Task StartAttempt_WhenStudentOfAnotherCourse_IsDeniedAndNoAttemptIsCreated()
     {
         var f = new Fixture();
         var student = f.AddAccount();
         f.AddMember(student, f.OtherCourseId, CourseRole.Student);
 
-        var exception = Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid()));
+        var result = await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
-            Assert.That(exception!.Message, Is.EqualTo("Access denied."));
+            Assert.That(result, Is.EqualTo(Result<Guid, StartAttemptError>.Fail(StartAttemptError.Forbidden)));
             Assert.That(f.Attempts.AttemptCount, Is.EqualTo(0));
         });
     }
 
     [Test]
     [Property("RequirementId", "ASN-04")]
-    public void StartAttempt_WhenTeacherOfTheCourse_IsDenied()
+    public async Task StartAttempt_WhenTeacherOfTheCourse_IsDenied()
     {
         var f = new Fixture();
         var teacher = f.AddAccount();
         f.AddMember(teacher, f.CourseId, CourseRole.Teacher);
 
-        Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(teacher), Guid.NewGuid()));
+        Assert.That(await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(teacher), Guid.NewGuid()),
+            Is.EqualTo(Result<Guid, StartAttemptError>.Fail(StartAttemptError.Forbidden)));
 
         Assert.That(f.Attempts.AttemptCount, Is.EqualTo(0));
     }
@@ -89,8 +89,8 @@ public sealed class AssignmentsAccessServiceIntegrationTests
         await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid());
         f.AddMember(student, f.CourseId, CourseRole.Student, MembershipStatus.Left);
 
-        Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid()));
+        Assert.That(await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid()),
+            Is.EqualTo(Result<Guid, StartAttemptError>.Fail(StartAttemptError.Forbidden)));
         Assert.That(f.Attempts.AttemptCount, Is.EqualTo(1));
     }
 
@@ -104,19 +104,18 @@ public sealed class AssignmentsAccessServiceIntegrationTests
 
         await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid());
 
-        var exception = Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid()));
+        var result = await f.StartService.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid());
 
         Assert.Multiple(() =>
         {
-            Assert.That(exception!.Message, Is.EqualTo("Maximum number of attempts reached."));
+            Assert.That(result, Is.EqualTo(Result<Guid, StartAttemptError>.Fail(StartAttemptError.AttemptLimitReached)));
             Assert.That(f.Attempts.AttemptCount, Is.EqualTo(1));
         });
     }
 
     [Test]
     [Property("RequirementId", "ACC-05")]
-    public void StartAttempt_WhenTheAccessEngineTimesOutInternally_IsDeniedInsteadOfFailingOpen()
+    public async Task StartAttempt_WhenTheAccessEngineTimesOutInternally_IsDeniedInsteadOfFailingOpen()
     {
         var f = new Fixture();
         var student = f.AddAccount();
@@ -130,8 +129,8 @@ public sealed class AssignmentsAccessServiceIntegrationTests
             new InMemoryGroupMembership());
 
         // The caller's token is not cancelled, so this is a dependency timeout, not a cancellation.
-        Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await service.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid()));
+        Assert.That(await service.StartAttemptAsync(f.Assignment.Id, Id(student), Guid.NewGuid()),
+            Is.EqualTo(Result<Guid, StartAttemptError>.Fail(StartAttemptError.Forbidden)));
         Assert.That(f.Attempts.AttemptCount, Is.EqualTo(0));
     }
 
@@ -441,7 +440,7 @@ public sealed class AssignmentsAccessServiceIntegrationTests
     {
         public int AttemptCount { get; private set; }
 
-        public ValueTask<Guid?> TryStartAsync(
+        public ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(
             Guid assignmentId,
             string studentId,
             string publishedLabRevisionId,
@@ -451,11 +450,11 @@ public sealed class AssignmentsAccessServiceIntegrationTests
         {
             if (AttemptCount >= maxAttempts)
             {
-                return ValueTask.FromResult<Guid?>(null);
+                return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached));
             }
 
             AttemptCount++;
-            return ValueTask.FromResult<Guid?>(Guid.NewGuid());
+            return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Ok(Guid.NewGuid()));
         }
     }
 

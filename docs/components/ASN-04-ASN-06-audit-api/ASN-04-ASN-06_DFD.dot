@@ -1,50 +1,67 @@
 digraph DFD {
-  rankdir=LR; splines=true; nodesep=0.45; ranksep=0.9;
+  rankdir=LR; splines=true; nodesep=0.4; ranksep=0.85; newrank=true;
   fontname="Helvetica"; node [fontname="Helvetica", fontsize=11]; edge [fontname="Helvetica", fontsize=9, color="#334155"];
-  label="DFD - ASN-04 i ASN-06, Celina 5 (Audit i API)\nplavo = moj deo, sivo isprekidano = deo saradnika / drugog tima, zuto = skladista"; labelloc=t; fontsize=14;
+  label="DFD - ASN-04 (pokretanje pokusaja) i ASN-06 (produzenje roka), Tim 15, Celina 5 (Audit i API)\nplavo = moj deo (clan 5), zeleno = saradnici iz Tima 15, sivo isprekidano = drugi timovi, zuto = skladista\nSvaki ishod putuje kao vrednost (Result Pattern); izuzetak biblioteke ili tudjeg modula postaje vrednost u ExternalCall"; labelloc=t; fontsize=13;
 
-  subgraph cluster_client { label="Granica poverenja: klijent (pregledac)"; style="dashed"; color="#dc2626"; fontcolor="#dc2626";
+  subgraph cluster_client { label="Granica poverenja 1: klijent (pregledac, nepouzdan)"; style="dashed"; color="#dc2626"; fontcolor="#dc2626";
     S [label="Student", shape=box, style="bold"];
-    I [label="Nastavnik", shape=box, style="bold"];
+    I [label="Nastavnik /\nasistent sa delegacijom", shape=box, style="bold"];
   }
 
-  subgraph cluster_server { label="Granica poverenja: server (Platform.Api)"; style="dashed"; color="#dc2626"; fontcolor="#dc2626";
-    node [shape=circle, style=filled, fixedsize=false, width=1.6];
-    P1 [label="1\nCorrelation +\nCSRF + Access\nmiddleware", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
+  subgraph cluster_server { label="Granica poverenja 2: server (Platform.Api)"; style="dashed"; color="#dc2626"; fontcolor="#dc2626";
+    node [shape=circle, style=filled, fixedsize=false, width=1.5];
+    P1 [label="1\nCorrelation +\nCSRF + Access\nmiddleware\n(ACC-05)", fillcolor="#fef3c7", color="#b45309"];
     P2 [label="2\nAssignment\nAttempts\nController\n(ASN-04)", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
     P3 [label="3\nDeadline\nExtensions\nController\n(ASN-06)", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
     P4 [label="4\nAssignment\nAuditWriter", fillcolor="#dbeafe", color="#1d4ed8", penwidth=2];
-    U1 [label="StartAttempt\nService\n(clan 2)", fillcolor="#f1f5f9", color="#64748b", style="filled,dashed"];
-    U2 [label="ExtendDeadline\nService\n(clan 3)", fillcolor="#f1f5f9", color="#64748b", style="filled,dashed"];
-    AZ [label="Autorizacioni\nportovi\n(clan 4)", fillcolor="#f1f5f9", color="#64748b", style="filled,dashed"];
+    G  [label="5\nGuardedStart\nAttemptService\n(ASN-07, Tim 16)", fillcolor="#f1f5f9", color="#64748b", style="filled,dashed"];
+    U1 [label="6\nStartAttempt\nService\n(clan 2)", fillcolor="#dcfce7", color="#15803d"];
+    U2 [label="7\nExtendDeadline\nService\n(clan 3)", fillcolor="#dcfce7", color="#15803d"];
+    AZ [label="8\nAutorizacija\n(clan 4)\nAccess* adapteri\nstudent / nastavnik", fillcolor="#dcfce7", color="#15803d"];
+
     node [shape=cylinder, style=filled, fillcolor="#fef9c3", color="#a16207", width=1.2];
     D1 [label="D1 Sesije\n(Identity)"];
     D2 [label="D2 Dodele\n(clan 1)"];
-    D3 [label="D3 Pokusaji\n(clan 1)"];
-    D4 [label="D4 Individualni rokovi\n+ audit zapis (clan 1)"];
+    D3 [label="D3 Pokusaji + brojac\n(clan 1)"];
+    D4 [label="D4 Individualni rokovi\n(istorija, clan 1)"];
     D5 [label="D5 Centralni audit log\n(Tim 12)"];
-    D6 [label="D6 Bezbednosni log\n(strukturisan)"];
+    D6 [label="D6 Bezbednosni log"];
+    D7 [label="D7 Clanstvo u kursu\n(ACC-02)"];
+    D8 [label="D8 Preduslovi i ishodi\n(Tim 16)"];
   }
 
-  S -> P1 [label="POST /attempts\ncookie, CSRF, Idempotency-Key"];
-  I -> P1 [label="POST /deadline-extensions\ncookie, CSRF, studentId, newDueAtUtc"];
+  S -> P1 [label="POST /api/assignments/{id}/attempts\ncookie, X-CSRF-TOKEN, Idempotency-Key"];
+  I -> P1 [label="POST /api/assignments/{id}/deadline-extensions\ncookie, X-CSRF-TOKEN, {studentId, newDueAtUtc}"];
   P1 -> D1 [label="token sesije"];
   D1 -> P1 [label="UserId, AuthLevel"];
-  P1 -> P2 [label="subjekat iz sesije\ncorrelationId"];
-  P1 -> P3 [label="subjekat iz sesije\ncorrelationId"];
-  P2 -> U1 [label="assignmentId, studentId = sesija,\nrequestId"];
+  P1 -> P2 [label="subjekat iz sesije, correlationId"];
+  P1 -> P3 [label="subjekat iz sesije, correlationId"];
+
+  P2 -> G  [label="assignmentId, studentId = sesija, requestId"];
+  G  -> AZ [label="sme li student?"];
+  G  -> D8 [label="preduslovi ispunjeni?"];
+  G  -> U1 [label="tek kad je otkljucano"];
+  U1 -> D2 [label="dodela (kurs, rok, MaxAttempts)"];
+  U1 -> AZ [label="student kursa?"];
+  U1 -> D4 [label="individualni rok studenta\n(samo posle opsteg roka)"];
+  U1 -> D3 [label="atomski: limit + novi pokusaj\nisti requestId = isti pokusaj"];
+  U1 -> G  [label="Result: Guid | razlog"];
+  G  -> P2 [label="StartAttemptResult\n(attemptId ili kod razloga)"];
+
   P3 -> U2 [label="actorId = sesija, assignmentId,\nstudentId, novi rok (UTC)"];
-  U1 -> AZ [label="sme li student?"];
+  U2 -> D2 [label="dodela"];
   U2 -> AZ [label="nastavnik kursa?"];
-  U1 -> D2 [label="citanje dodele"];
-  U2 -> D2 [label="citanje dodele"];
-  U1 -> D3 [label="atomska rezervacija\ndo MaxAttempts"];
-  U2 -> D4 [label="rok + audit zapis\n(oba ili nijedan)"];
+  AZ -> D7 [label="uloga i status clanstva"];
+  U2 -> D4 [label="novi rok + audit zapis\nu istoj transakciji (D3: oba ili nijedan)"];
+  D4 -> D5 [label="assignment.deadline.extended\n(ITransactionalAuditWriter)", style=dashed];
   U2 -> P4 [label="Denied / Failure"];
+  U2 -> P3 [label="Result: rok | ExtendDeadlineError"];
+
   P2 -> P4 [label="Success / Denied / Failure"];
-  P3 -> P4 [label="Success / storage Failure"];
-  P4 -> D6 [label="akter, radnja, vreme, ishod,\ncorrelationId, ID-jevi, reasonCode"];
-  P4 -> D5 [label="access.denied: radnja, kurs,\npolicyId (bez tajni)"];
-  P2 -> S [label="201 attemptId | 400 | 403 | 409 | 503", constraint=false, color="#16a34a", fontcolor="#16a34a"];
-  P3 -> I [label="200 novi rok | 400 | 403 | 409 | 503", constraint=false, color="#16a34a", fontcolor="#16a34a"];
+  P3 -> P4 [label="Success (samo log)"];
+  P4 -> D6 [label="akter, radnja, vreme, ishod, correlationId,\nID-jevi (student samo GUID), reasonCode"];
+  P4 -> D5 [label="assignment.attempt.started,\nassignment.deadline.extended (Failure),\naccess.denied + policyId (bez tajni)"];
+
+  P2 -> S [label="201 attemptId | 400 | 401 | 403 | 409 | 503", constraint=false, color="#16a34a", fontcolor="#16a34a"];
+  P3 -> I [label="200 novi rok | 400 | 401 | 403 | 409 | 503", constraint=false, color="#16a34a", fontcolor="#16a34a"];
 }

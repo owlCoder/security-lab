@@ -11,13 +11,16 @@ using Platform.Access.Middleware;
 using Platform.Api.Modules.Assignments.Commands;
 using Platform.Api.Modules.AssignmentsAccess;
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 
 namespace Platform.Tests.Assignments;
 
 // Host composition of the assignment commands: the real Development host, nothing replaced.
 // The authorization ports are the real adapters of member 4 (AddAssignmentsAccess), registered before
-// AddAssignmentCommands, so they win over the temporary Development ports. They still fail closed for
-// invalid input (ACC-05). In Development the stores are the in-memory ones added by Team 16.
+// AddAssignmentCommands, so they win over its deny-all defaults. They still fail closed for invalid input (ACC-05).
+// Without ConnectionStrings:Assignments the stores (member 1) are in memory in Development only; every other
+// environment answers 503 (fail closed). Result Pattern: no port throws; an unavailable port answers with a value.
 [TestFixture]
 public sealed class AssignmentCommandsCompositionTests
 {
@@ -53,17 +56,8 @@ public sealed class AssignmentCommandsCompositionTests
         });
     }
 
-    // Development deadline store: reading gives "no extension" (the ASN-02 list works), saving still fails closed.
-    [Test]
-    public async Task DevelopmentDeadlineStore_ReadsNothing_AndRefusesToSave()
-    {
-        var store = new DevelopmentDeadlineExtensionStore();
-
-        Assert.That(await store.GetAsync(Guid.NewGuid(), "student"), Is.Null);
-        Assert.That(await store.SaveAsync(null!, null!), Is.EqualTo(DeadlineSaveOutcome.Failed));
-    }
-
-    // Outside Development nothing is kept in memory: both stores stay unavailable (API 503).
+    // Outside Development nothing is kept in memory: both stores stay unavailable (API 503). Without
+    // AddAssignmentsAccess (member 4) nobody may start or extend.
     [Test]
     public void Stores_OutsideDevelopment_AreUnavailable()
     {
@@ -72,19 +66,30 @@ public sealed class AssignmentCommandsCompositionTests
 
         var store = services.Single(d => d.ServiceType == typeof(IAttemptStore));
         var deadlines = services.Single(d => d.ServiceType == typeof(IDeadlineExtensionStore));
+        var extend = services.Single(d => d.ServiceType == typeof(IDeadlineExtensionAuthorization));
 
         Assert.That(store.ImplementationType, Is.EqualTo(typeof(UnavailableAttemptStore)));
         Assert.That(deadlines.ImplementationType, Is.EqualTo(typeof(UnavailableDeadlineExtensionStore)));
+        Assert.That(extend.ImplementationType, Is.EqualTo(typeof(DenyAllDeadlineExtensionAuthorization)));
         Assert.That(services.Any(d => d.ServiceType == typeof(DevelopmentAttemptStore)), Is.False);
     }
 
+    // Result Pattern: an unavailable port answers with a value (API 503), it never throws.
     [Test]
-    public void UnavailableStores_Throw_SoTheApiAnswers503()
+    public async Task UnavailableStores_AnswerWithAValue_SoTheApiAnswers503()
     {
-        Assert.ThrowsAsync<AssignmentPortUnavailableException>(async () =>
-            await new UnavailableAttemptStore().TryStartAsync(Guid.NewGuid(), "s", "r", 1, Guid.NewGuid()));
-        Assert.ThrowsAsync<AssignmentPortUnavailableException>(async () =>
-            await new UnavailableDeadlineExtensionStore().GetAsync(Guid.NewGuid(), "s"));
+        var attempt = await new UnavailableAttemptStore().TryStartAsync(Guid.NewGuid(), "s", "r", 1, Guid.NewGuid());
+        var deadlineStore = new UnavailableDeadlineExtensionStore();
+        IDeadlineExtensionStore port = deadlineStore;
+        var read = await port.TryGetAsync(Guid.NewGuid(), "s");
+        var listed = await deadlineStore.GetAsync(Guid.NewGuid(), "s");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attempt, Is.EqualTo(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.Unavailable)));
+            Assert.That(read, Is.EqualTo(Result<StudentDeadlineOverride?, ExternalCallError>.Fail(ExternalCallError.Unavailable)));
+            Assert.That(listed, Is.Null, "a list only shows the general deadline");
+        });
     }
 
     [Test]

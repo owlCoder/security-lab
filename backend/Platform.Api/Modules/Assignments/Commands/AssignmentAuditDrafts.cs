@@ -15,8 +15,8 @@ namespace Platform.Api.Modules.Assignments.Commands;
 /// number or other personal data. A <c>null</c> draft means "no central record": the caller raises an alarm, and
 /// for a successful extension the store must not commit (Audit D3).
 /// </para>
-/// Member 1 uses <see cref="DeadlineExtended(StudentDeadlineOverride, string)"/> and
-/// <see cref="ContextFor(StudentDeadlineOverride, string?)"/> in <c>IDeadlineExtensionStore.SaveAsync</c>, with
+/// Member 1 uses <see cref="DeadlineExtended(StudentDeadlineOverride?, string?)"/> and
+/// <see cref="ContextFor(StudentDeadlineOverride?, string?)"/> in <c>IDeadlineExtensionStore.SaveAsync</c>, with
 /// <c>ITransactionalAuditWriter</c> in the transaction of the new deadline; commit only after <c>IsRecorded</c>.
 /// </summary>
 public static class AssignmentAuditDrafts
@@ -34,9 +34,13 @@ public static class AssignmentAuditDrafts
     };
 
     /// <summary>Success draft for the store (member 1), from the override that is being saved.</summary>
-    public static AuditEventDraft? DeadlineExtended(StudentDeadlineOverride value, string courseId)
+    public static AuditEventDraft? DeadlineExtended(StudentDeadlineOverride? value, string? courseId)
     {
-        ArgumentNullException.ThrowIfNull(value);
+        if (value is null)
+        {
+            return null;
+        }
+
         return DeadlineExtended(
             AuditOutcome.Success,
             value.AssignmentId,
@@ -51,10 +55,9 @@ public static class AssignmentAuditDrafts
     /// Trusted context for the transactional write: the extending instructor (from the session, stored in the
     /// override) and the correlation ID of the request. Null when the actor is not a GUID.
     /// </summary>
-    public static AuditContext? ContextFor(StudentDeadlineOverride value, string? correlationId)
+    public static AuditContext? ContextFor(StudentDeadlineOverride? value, string? correlationId)
     {
-        ArgumentNullException.ThrowIfNull(value);
-        return TryGuid(value.ExtendedById, out var actor) && !string.IsNullOrWhiteSpace(correlationId)
+        return value is not null && TryGuid(value.ExtendedById, out var actor) && !string.IsNullOrWhiteSpace(correlationId)
             ? new AuditContext(AuditActor.ForUser(actor), correlationId)
             : null;
     }

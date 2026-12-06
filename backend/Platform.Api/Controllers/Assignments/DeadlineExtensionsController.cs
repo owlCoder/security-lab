@@ -7,7 +7,6 @@ using Platform.Assignments.Application;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Models;
 using Platform.Assignments.Domain.Results;
-using Platform.Assignments.Infrastructure;
 using Platform.Audit.Contracts;
 
 namespace Platform.Api.Controllers.Assignments;
@@ -19,6 +18,7 @@ namespace Platform.Api.Controllers.Assignments;
 /// -> strict body (400) -> ExtendDeadlineService (assignment, IDeadlineExtensionAuthorization first, then student,
 /// archive, enrollment, deadline rules, IDeadlineExtensionStore with its audit entry) -> response.
 /// </para>
+/// Result Pattern: the use case returns every outcome as a value; the controller only maps it to HTTP.
 /// The actor is the session subject, never a body field (an <c>actorId</c> field is rejected as unknown). The course
 /// comes from the stored assignment. An unknown assignment and a caller who may not extend get the same 403, and the
 /// denial is audited by the use case through <see cref="AssignmentAuditWriter"/>.
@@ -28,7 +28,6 @@ public sealed class DeadlineExtensionsController(
     IAccessSubjectProvider subjects,
     AssignmentRequestActor actor,
     ExtendDeadlineService extendDeadline,
-    IAssignmentRepository assignments,
     IAssignmentAuditWriter audit) : ControllerBase
 {
     [HttpPost("{id:guid}/deadline-extensions")]
@@ -49,51 +48,36 @@ public sealed class DeadlineExtensionsController(
             return Error(StatusCodes.Status400BadRequest, AssignmentCommandErrorCodes.InvalidInput);
         }
 
-        try
+        // Result Pattern: every outcome, including a store that cannot answer, is a value from the use case,
+        // which has already audited it. Nothing on this path throws or is caught.
+        var result = await extendDeadline.ExtendDeadlineAsync(
+            actor.ActorId!, id, body.StudentId, newDue, cancellationToken);
+
+        switch (result)
         {
-            var result = await extendDeadline.ExtendDeadlineAsync(
-                actor.ActorId!, id, body.StudentId, newDue, cancellationToken);
+            case Result<StudentDeadlineOverride, ExtendDeadlineError>.Success success:
+                var extended = success.Value;
 
-            switch (result)
-            {
-                case Result<StudentDeadlineOverride, ExtendDeadlineError>.Success success:
-                    var extended = success.Value;
+                // The authoritative record is stored with the change by IDeadlineExtensionStore.SaveAsync; this adds
+                // the correlated line to the security log.
+                await audit.TryWriteAsync(
+                    new AssignmentAuditRecord(
+                        AssignmentCommandActions.DeadlineExtend,
+                        AuditOutcome.Success,
+                        extended.AssignmentId,
+                        StudentId: extended.StudentId,
+                        PreviousDueAtUtc: extended.PreviousDueAtUtc,
+                        NewDueAtUtc: extended.DueAtUtc),
+                    CancellationToken.None);
 
-                    // The authoritative record is stored with the change by IDeadlineExtensionStore.SaveAsync; this adds
-                    // the correlated line to the security log.
-                    await audit.TryWriteAsync(
-                        new AssignmentAuditRecord(
-                            AssignmentCommandActions.DeadlineExtend,
-                            AuditOutcome.Success,
-                            extended.AssignmentId,
-                            StudentId: extended.StudentId,
-                            PreviousDueAtUtc: extended.PreviousDueAtUtc,
-                            NewDueAtUtc: extended.DueAtUtc),
-                        CancellationToken.None);
+                return Ok(ExtendDeadlineResponse.From(extended));
 
-                    return Ok(ExtendDeadlineResponse.From(extended));
+            case Result<StudentDeadlineOverride, ExtendDeadlineError>.Failure failure:
+                // Every expected failure is already audited by the use case.
+                return MapError(failure.Error);
 
-                case Result<StudentDeadlineOverride, ExtendDeadlineError>.Failure failure:
-                    // Every expected failure is already audited by the use case.
-                    return MapError(failure.Error);
-
-                default:
-                    return Error(StatusCodes.Status503ServiceUnavailable, AssignmentCommandErrorCodes.ServiceUnavailable);
-            }
-        }
-        catch (Exception exception) when (exception is AssignmentPortUnavailableException
-                                               or AssignmentStorageUnavailableException)
-        {
-            // A port that is not connected throws before the use case can audit anything.
-            await audit.TryWriteAsync(
-                new AssignmentAuditRecord(
-                    AssignmentCommandActions.DeadlineExtend,
-                    AuditOutcome.Failure,
-                    id,
-                    CourseId: await CourseOfAsync(id),
-                    ReasonCode: AssignmentAuditReasonCodes.StorageUnavailable),
-                CancellationToken.None);
-            return Error(StatusCodes.Status503ServiceUnavailable, AssignmentCommandErrorCodes.ServiceUnavailable);
+            default:
+                return Error(StatusCodes.Status503ServiceUnavailable, AssignmentCommandErrorCodes.ServiceUnavailable);
         }
     }
 
@@ -106,19 +90,6 @@ public sealed class DeadlineExtensionsController(
             => Error(StatusCodes.Status409Conflict, AssignmentCommandErrorCodes.ExtensionRejected),
         _ => Error(StatusCodes.Status503ServiceUnavailable, AssignmentCommandErrorCodes.ServiceUnavailable)
     };
-
-    // The platform course of the stored assignment, only for the audit record; never from the request.
-    private async Task<string?> CourseOfAsync(Guid assignmentId)
-    {
-        try
-        {
-            return (await assignments.GetByIdAsync(assignmentId, CancellationToken.None))?.CourseId;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
 
     private ObjectResult Error(int status, string code) =>
         StatusCode(status, new AssignmentCommandError(code));

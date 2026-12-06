@@ -16,6 +16,7 @@ using Platform.Access.Domain.Models;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Enums;
 using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 using Platform.Assignments.Infrastructure;
 using Platform.Audit.Contracts;
 using Platform.Identity.Enums;
@@ -69,7 +70,11 @@ public sealed class AssignmentCommandsHttpTests
     }
 
     [SetUp]
-    public void ClearAudit() => _factory.Central.Clear();
+    public void ClearAudit()
+    {
+        _factory.Central.Clear();
+        _factory.Attempts.Unavailable = false;
+    }
 
     // ---------------------------------------------------------------- ASN-04: start attempt
 
@@ -234,6 +239,41 @@ public sealed class AssignmentCommandsHttpTests
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
         Assert.That(await response.Content.ReadAsStringAsync(), Does.Contain("assignment_unavailable"));
         Assert.That(_factory.Attempts.CountFor(assignment, StudentAId), Is.EqualTo(0));
+    }
+
+    // Result Pattern: a store that cannot answer is a value -> 503, audited as a failure; nothing is created.
+    [Test]
+    public async Task Start_AttemptStoreUnavailable_Returns503_AndIsAuditedAsFailure()
+    {
+        var assignment = await AddAsync(CourseX, maxAttempts: 3);
+        _factory.Attempts.Unavailable = true;
+
+        var response = await _client.SendAsync(Start(StudentAId, assignment, Guid.NewGuid()));
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+        Assert.That(await response.Content.ReadAsStringAsync(), Does.Contain("assignments_unavailable"));
+        Assert.That(_factory.Attempts.CountFor(assignment, StudentAId), Is.EqualTo(0));
+        var draft = _factory.Central.Drafts.Single();
+        Assert.That(draft.EventType, Is.EqualTo(AuditEventTypes.AssignmentAttemptStarted));
+        Assert.That(draft.Outcome, Is.EqualTo(AuditOutcome.Failure));
+        Assert.That(draft.Details!["reasonCode"], Is.EqualTo("storage_unavailable"));
+    }
+
+    // ASN-04 + ASN-06 end to end: after the general deadline only the student with an individual extension may start.
+    [Test]
+    public async Task Start_AfterGeneralDeadline_OnlyTheExtendedStudentMayStart()
+    {
+        var assignment = await AddAsync(CourseX, maxAttempts: 3, due: new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+        var extended = await _client.SendAsync(Extend(TeacherId, assignment, StudentAId, "2031-01-01T00:00:00Z"));
+        var withExtension = await _client.SendAsync(Start(StudentAId, assignment, Guid.NewGuid()));
+        var withoutExtension = await _client.SendAsync(Start(StudentBId, assignment, Guid.NewGuid()));
+
+        Assert.That(extended.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(withExtension.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+        Assert.That(withoutExtension.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+        Assert.That(await withoutExtension.Content.ReadAsStringAsync(), Does.Contain("assignment_unavailable"));
+        Assert.That(_factory.Attempts.CountFor(assignment, StudentBId), Is.EqualTo(0));
     }
 
     [Test]
@@ -741,26 +781,34 @@ public sealed class AssignmentCommandsHttpTests
             }
         }
 
-        public ValueTask<Guid?> TryStartAsync(Guid assignmentId, string studentId, string publishedLabRevisionId,
-            int maxAttempts, Guid requestId, CancellationToken cancellationToken = default)
+        // When true the store answers Unavailable, as a database that is down would (Result Pattern, no exception).
+        public bool Unavailable { get; set; }
+
+        public ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(Guid assignmentId, string studentId,
+            string publishedLabRevisionId, int maxAttempts, Guid requestId, CancellationToken cancellationToken = default)
         {
             lock (_sync)
             {
+                if (Unavailable)
+                {
+                    return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.Unavailable));
+                }
+
                 if (_byRequest.TryGetValue((studentId, requestId), out var existing))
                 {
-                    return ValueTask.FromResult<Guid?>(existing);
+                    return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Ok(existing));
                 }
 
                 var count = _counts.TryGetValue((assignmentId, studentId), out var c) ? c : 0;
                 if (count >= maxAttempts)
                 {
-                    return ValueTask.FromResult<Guid?>(null);
+                    return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Fail(AttemptStoreError.LimitReached));
                 }
 
                 var id = Guid.NewGuid();
                 _counts[(assignmentId, studentId)] = count + 1;
                 _byRequest[(studentId, requestId)] = id;
-                return ValueTask.FromResult<Guid?>(id);
+                return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Ok(id));
             }
         }
     }

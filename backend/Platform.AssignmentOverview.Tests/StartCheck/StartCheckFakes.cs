@@ -1,4 +1,5 @@
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Results;
  
 namespace Platform.AssignmentOverview.Tests.StartCheck;
  
@@ -27,7 +28,7 @@ internal sealed class StartCheckAttemptStore : IAttemptStore
 {
     public int StartCalls { get; private set; }
  
-    public ValueTask<Guid?> TryStartAsync(
+    public ValueTask<Result<Guid, AttemptStoreError>> TryStartAsync(
         Guid assignmentId,
         string studentId,
         string publishedLabRevisionId,
@@ -36,6 +37,6 @@ internal sealed class StartCheckAttemptStore : IAttemptStore
         CancellationToken cancellationToken = default)
     {
         StartCalls++;
-        return ValueTask.FromResult<Guid?>(Guid.NewGuid());
+        return ValueTask.FromResult(Result<Guid, AttemptStoreError>.Ok(Guid.NewGuid()));
     }
-}
+}

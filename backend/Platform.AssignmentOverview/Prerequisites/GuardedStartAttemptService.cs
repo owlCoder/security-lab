@@ -2,6 +2,8 @@ using Platform.AssignmentOverview.Contracts;
 using Platform.AssignmentPrerequisites.Domain;
 using Platform.Assignments.Application;
 using Platform.Assignments.Contracts;
+using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
  
 namespace Platform.AssignmentOverview.Prerequisites;
  
@@ -48,8 +50,13 @@ public sealed class GuardedStartAttemptService
         Guid requestId,
         CancellationToken cancellationToken = default)
     {
-        var assignment = await _assignments.GetByIdAsync(assignmentId, cancellationToken);
- 
+        // ASN-04 (Tim 15, uz saglasnost): citanje kao Result; skladiste koje ne odgovara je 503, ne izuzetak.
+        var loaded = await _assignments.TryGetByIdAsync(assignmentId, cancellationToken);
+        if (loaded is not Result<Assignment?, ExternalCallError>.Success { Value: var assignment })
+        {
+            return StartAttemptResult.Failed(StartAttemptReasonCodes.StorageUnavailable);
+        }
+
         if (assignment == null)
         {
             return StartAttemptResult.Failed(PrerequisiteReasonCodes.AccessDenied);
@@ -95,14 +102,21 @@ public sealed class GuardedStartAttemptService
                 : StartAttemptResult.Failed(check.ReasonCode);
         }
  
-        // Izuzeci iz tudjeg StartAttemptService (npr. dodela jos nije dostupna) prolaze netaknuti.
-        var attemptId = await _inner.StartAttemptAsync(
+        // ASN-04 (Tim 15, uz saglasnost): StartAttemptService vraca Result (bez izuzetaka). Ishod se prenosi
+        // kao stabilan kod razloga (StartAttemptReasonCodes), npr. attempt_limit_reached ili assignment_unavailable.
+        var started = await _inner.StartAttemptAsync(
             assignmentId,
             studentId,
             requestId,
             cancellationToken);
 
-        return StartAttemptResult.Started(attemptId);
+        return started switch
+        {
+            Result<Guid, StartAttemptError>.Success success => StartAttemptResult.Started(success.Value),
+            Result<Guid, StartAttemptError>.Failure failure =>
+                StartAttemptResult.Failed(StartAttemptReasonCodes.For(failure.Error)),
+            _ => StartAttemptResult.Failed(PrerequisiteReasonCodes.AccessDenied)
+        };
     }
 
     // P2: menja samo sta se otkriva, ne i odluku. Dodela ostaje zakljucana i kad su svi preduslovi skriveni.
@@ -130,4 +144,4 @@ public sealed class GuardedStartAttemptService
 
         return missing.Where(visibleIds.Contains).ToList();
     }
-}
+}

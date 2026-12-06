@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 
 namespace Platform.Api.Modules.Assignments.Commands;
 
@@ -121,14 +122,11 @@ public static partial class AssignmentCommandInput
             return null;
         }
 
-        try
-        {
-            using var json = new MemoryStream(buffer, 0, total, writable: false);
-            return JsonSerializer.Deserialize<ExtendDeadlineRequest>(json, StrictJson);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        // System.Text.Json reports invalid or unknown input only by throwing; ExternalCall turns that into a value
+        // at the boundary (Result Pattern), so malformed JSON is simply "no request" (400).
+        var parsed = ExternalCall.Run(() =>
+            JsonSerializer.Deserialize<ExtendDeadlineRequest>(buffer.AsSpan(0, total), StrictJson));
+
+        return parsed is Result<ExtendDeadlineRequest?, ExternalCallError>.Success success ? success.Value : null;
     }
 }

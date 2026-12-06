@@ -13,11 +13,18 @@ namespace Platform.Api.Modules.Assignments.Commands;
 /// <summary>
 /// Host composition of the two assignment commands:
 /// <list type="bullet">
-/// <item>ASN-04 POST /api/assignments/{id}/attempts (AssignmentAttemptsController -> StartAttemptService)</item>
+/// <item>ASN-04 POST /api/assignments/{id}/attempts (AssignmentAttemptsController -> GuardedStartAttemptService
+/// (ASN-07, Team 16) -> StartAttemptService)</item>
 /// <item>ASN-06 POST /api/assignments/{id}/deadline-extensions (DeadlineExtensionsController -> ExtendDeadlineService)</item>
 /// </list>
 /// Must run after AddAssignments (ASN-05 registers ICourseEnrollmentCheck, IGroupMembership and the repository)
 /// and before AddAccessControl(), which freezes the catalog of actions and policies.
+/// <para>
+/// Ports: authorization (member 4) comes from AddAssignmentsAccess; without it everything is denied. The stores (member 1) are PostgreSQL when
+/// ConnectionStrings:Assignments is set (AddAssignmentsPostgres, called after this method, replaces them); without
+/// it Development keeps them in memory and every other environment answers 503 (fail closed).
+/// Every port answers with a value (Result Pattern); nothing on the command path throws.
+/// </para>
 /// </summary>
 public static class AssignmentCommandsModule
 {
@@ -50,27 +57,28 @@ public static class AssignmentCommandsModule
         services.AddScoped<IAssignmentAuditWriter>(sp => sp.GetRequiredService<AssignmentAuditWriter>());
         services.AddScoped<IDeadlineExtensionAuditWriter>(sp => sp.GetRequiredService<AssignmentAuditWriter>());
 
-        // Member 4 (done by Team 16 with Team 15's consent): an active student of the course, from the central
-        // membership source (EnrollmentStartAttemptAuthorization, fail closed).
-        services.TryAddScoped<IStartAttemptAuthorization, EnrollmentStartAttemptAuthorization>();
+        // Member 4: the real adapters come from AddAssignmentsAccess (Modules/AssignmentsAccess), registered before
+        // this method, so these TryAdd defaults only apply when it is missing: then nobody may start or extend
+        // (deny by default, ACC-05).
+        services.TryAddScoped<IStartAttemptAuthorization, DenyAllStartAttemptAuthorization>();
+        services.TryAddScoped<IDeadlineExtensionAuthorization, DenyAllDeadlineExtensionAuthorization>();
 
-        // Member 1 (done by Team 16 with Team 15's consent): in-memory attempt store, Development only.
-        // Every other environment keeps UnavailableAttemptStore (503) until the database store exists.
+        // Member 1 without a database, Development only: both stores in memory (lost on restart). The deadline
+        // store keeps D3: the success record goes to the central Audit module before the deadline is kept.
         if (environment?.IsDevelopment() == true)
         {
             services.TryAddSingleton<DevelopmentAttemptStore>();
             services.TryAddSingleton<IAttemptStore>(sp => sp.GetRequiredService<DevelopmentAttemptStore>());
 
-            // Read-only: no individual deadlines, so the ASN-02 list does not fail; saving still answers 503.
-            services.TryAddSingleton<IDeadlineExtensionStore, DevelopmentDeadlineExtensionStore>();
+            services.TryAddSingleton<DevelopmentDeadlineData>();
+            services.TryAddScoped<IDeadlineExtensionStore, DevelopmentDeadlineExtensionStore>();
         }
 
-        // Fail-closed defaults until members 1 and 4 register the real adapters (see FailClosedAssignmentPorts).
-        services.TryAddScoped<IDeadlineExtensionAuthorization, DenyAllDeadlineExtensionAuthorization>();
+        // Fail-closed defaults for every other environment without a database (see FailClosedAssignmentPorts).
         services.TryAddSingleton<IAttemptStore, UnavailableAttemptStore>();
         services.TryAddSingleton<IDeadlineExtensionStore, UnavailableDeadlineExtensionStore>();
 
-        // Use cases of members 2 and 3, unchanged.
+        // Use cases of members 2 and 3 (Result Pattern).
         services.TryAddScoped<StartAttemptService>();
         services.TryAddScoped<ExtendDeadlineService>();
 

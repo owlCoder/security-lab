@@ -6,7 +6,8 @@ using Platform.Api.Modules.Assignments.Commands;
 using Platform.AssignmentOverview.Prerequisites;
 using Platform.Assignments.Application;
 using Platform.Assignments.Contracts;
-using Platform.Assignments.Infrastructure;
+using Platform.Assignments.Domain.Models;
+using Platform.Assignments.Domain.Results;
 using Platform.Audit.Contracts;
 
 namespace Platform.Api.Controllers.Assignments;
@@ -17,8 +18,12 @@ namespace Platform.Api.Controllers.Assignments;
 /// Order for every request: CSRF (cookie session) -> central Access middleware, action
 /// <c>assignment.attempt.start</c> (401 without a valid session) -> Idempotency-Key (400) ->
 /// GuardedStartAttemptService (ASN-07: assignment, IStartAttemptAuthorization, visibility, prerequisites) ->
-/// StartAttemptService (assignment, IStartAttemptAuthorization, group, availability, IAttemptStore with the limit)
-/// -> audit.
+/// StartAttemptService (assignment, IStartAttemptAuthorization, group, availability with the individual deadline,
+/// IAttemptStore with the limit) -> audit.
+/// </para>
+/// <para>
+/// Result Pattern: every outcome is a value (a reason code); the controller maps it to HTTP and never handles
+/// exceptions.
 /// </para>
 /// <para>
 /// ASN-07: a start with unmet prerequisites is refused on the server with 409 <c>prerequisite_not_met</c> and no
@@ -60,57 +65,40 @@ public sealed class AssignmentAttemptsController(
             return await DeniedAsync(id, studentId);
         }
 
-        try
+        // Result Pattern: every outcome of GuardedStartAttemptService (ASN-07) and StartAttemptService (ASN-04)
+        // comes back as a reason code; nothing on this path throws or is caught.
+        var result = await startAttempt.StartAttemptAsync(id, studentId, requestId, cancellationToken);
+
+        if (result.AttemptId is { } attemptId)
         {
-            var result = await startAttempt.StartAttemptAsync(id, studentId, requestId, cancellationToken);
+            await AuditAsync(id, studentId, AuditOutcome.Success, null, attemptId);
+            return StatusCode(StatusCodes.Status201Created, new StartAttemptResponse(attemptId, id));
+        }
 
-            if (result.AttemptId is { } attemptId)
-            {
-                await AuditAsync(id, studentId, AuditOutcome.Success, null, attemptId);
-                return StatusCode(StatusCodes.Status201Created, new StartAttemptResponse(attemptId, id));
-            }
-
-            if (result.ReasonCode == PrerequisiteReasonCodes.NotMet)
-            {
+        switch (result.ReasonCode)
+        {
+            case PrerequisiteReasonCodes.NotMet:
                 await AuditAsync(id, studentId, AuditOutcome.Denied, AssignmentAuditReasonCodes.PrerequisiteNotMet);
                 return Error(StatusCodes.Status409Conflict, AssignmentCommandErrorCodes.PrerequisiteNotMet);
-            }
 
-            if (result.ReasonCode == PrerequisiteReasonCodes.Unavailable)
-            {
+            case StartAttemptReasonCodes.AttemptLimitReached:
+                // ASN-04 acceptance: refused above the limit; no attempt is created and no result changes.
+                await AuditAsync(id, studentId, AuditOutcome.Denied, AssignmentAuditReasonCodes.AttemptLimit);
+                return Error(StatusCodes.Status409Conflict, AssignmentCommandErrorCodes.AttemptLimitReached);
+
+            case StartAttemptReasonCodes.AssignmentUnavailable:
+                // Not started yet, expired (ASN-03, after the student's individual deadline, ASN-06) or archived.
+                await AuditAsync(id, studentId, AuditOutcome.Failure, AssignmentAuditReasonCodes.NotAvailable);
+                return Error(StatusCodes.Status409Conflict, AssignmentCommandErrorCodes.AssignmentUnavailable);
+
+            case PrerequisiteReasonCodes.Unavailable:
+            case StartAttemptReasonCodes.StorageUnavailable:
                 await AuditAsync(id, studentId, AuditOutcome.Failure, AssignmentAuditReasonCodes.StorageUnavailable);
                 return Error(StatusCodes.Status503ServiceUnavailable, AssignmentCommandErrorCodes.ServiceUnavailable);
-            }
 
-            // Unknown, hidden or forbidden assignment, or any other refusal: the same 403 (fail closed, SEC-01).
-            return await DeniedAsync(id, studentId);
-        }
-        catch (KeyNotFoundException)
-        {
-            return await DeniedAsync(id, studentId);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return await DeniedAsync(id, studentId);
-        }
-        catch (Exception exception) when (exception is AssignmentPortUnavailableException
-                                               or AssignmentStorageUnavailableException)
-        {
-            await AuditAsync(id, studentId, AuditOutcome.Failure, AssignmentAuditReasonCodes.StorageUnavailable);
-            return Error(StatusCodes.Status503ServiceUnavailable, AssignmentCommandErrorCodes.ServiceUnavailable);
-        }
-        catch (InvalidOperationException exception)
-            when (exception.Message == StartAttemptService.AttemptLimitReachedMessage)
-        {
-            // ASN-04 acceptance: refused above the limit; no attempt is created and no result changes.
-            await AuditAsync(id, studentId, AuditOutcome.Denied, AssignmentAuditReasonCodes.AttemptLimit);
-            return Error(StatusCodes.Status409Conflict, AssignmentCommandErrorCodes.AttemptLimitReached);
-        }
-        catch (InvalidOperationException)
-        {
-            // Not started yet, expired (ASN-03) or archived (REV-04).
-            await AuditAsync(id, studentId, AuditOutcome.Failure, AssignmentAuditReasonCodes.NotAvailable);
-            return Error(StatusCodes.Status409Conflict, AssignmentCommandErrorCodes.AssignmentUnavailable);
+            default:
+                // Unknown, hidden or forbidden assignment, or any other refusal: the same 403 (fail closed, SEC-01).
+                return await DeniedAsync(id, studentId);
         }
     }
 
@@ -130,16 +118,11 @@ public sealed class AssignmentAttemptsController(
         Guid? attemptId = null)
     {
         string? courseId = null;
-        try
+        if (assignmentId != Guid.Empty &&
+            await assignments.TryGetByIdAsync(assignmentId, CancellationToken.None)
+                is Result<Assignment?, ExternalCallError>.Success { Value: { } stored })
         {
-            if (assignmentId != Guid.Empty)
-            {
-                courseId = (await assignments.GetByIdAsync(assignmentId, CancellationToken.None))?.CourseId;
-            }
-        }
-        catch (Exception)
-        {
-            courseId = null;
+            courseId = stored.CourseId;
         }
 
         await audit.TryWriteAsync(

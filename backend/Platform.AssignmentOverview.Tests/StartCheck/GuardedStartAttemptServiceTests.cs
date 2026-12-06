@@ -168,9 +168,11 @@ public sealed class GuardedStartAttemptServiceTests
             "oib", notYetAvailable.Id, _first.Id, CompletionRequirement.Passed, "teacher", DateTimeOffset.UtcNow).Value!);
         _outcomes.AddPassed(Ana, _first.Id);
 
-        Assert.ThrowsAsync<InvalidOperationException>(
-            async () => await _service.StartAttemptAsync(notYetAvailable.Id, Ana, Guid.NewGuid()));
+        // Tim 15 (Result Pattern): odbijanje je vrednost assignment_unavailable, ne izuzetak.
+        var result = await _service.StartAttemptAsync(notYetAvailable.Id, Ana, Guid.NewGuid());
 
+        Assert.That(result.IsStarted, Is.False);
+        Assert.That(result.ReasonCode, Is.EqualTo(StartAttemptReasonCodes.AssignmentUnavailable));
         Assert.That(_attempts.StartCalls, Is.EqualTo(0));
     }
 
@@ -220,4 +222,4 @@ public sealed class GuardedStartAttemptServiceTests
             DateTimeOffset.UtcNow.AddDays(7),
             3,
             AssignmentScope.Course);
-}
+}

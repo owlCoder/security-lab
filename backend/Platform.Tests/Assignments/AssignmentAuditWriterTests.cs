@@ -278,6 +278,18 @@ public sealed class AssignmentAuditWriterTests
         Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Error), Is.True);
     }
 
+    // Review: only an account GUID goes to the security log, never an index number or other personal data.
+    [Test]
+    public async Task SecurityLog_WritesStudentOnlyAsGuid()
+    {
+        var (writer, _, logger) = Create();
+
+        await writer.TryWriteAsync(Record(AssignmentCommandActions.AttemptStart, AuditOutcome.Denied, "forbidden")
+            with { StudentId = "student-2021-0136" });
+
+        Assert.That(logger.Entries.Single(e => e.Values.ContainsKey("StudentId")).Values["StudentId"], Is.EqualTo("-"));
+    }
+
     [Test]
     public void CentralThrows_DoesNotThrow_AndReturnsFalse()
     {
