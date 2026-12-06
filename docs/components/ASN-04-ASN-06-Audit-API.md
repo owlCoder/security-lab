@@ -8,7 +8,7 @@
 
 - **Moj deo (član 5):** HTTP kontroleri za dva use-case-a, ACC-05 akcije i politike za njih, subjekat iz sesije, audit adapter (`IDeadlineExtensionAuditWriter` i `IAssignmentAuditWriter`) prema centralnom `IAuditWriter`, validacija ulaza na granici API-ja, registracija portova i granica `ExternalCall` (Result Pattern).
 - **Dopunjeno kod saradnika iz Tima 15** (da bi deo radio od kraja do kraja):
-  - član 4: `CourseStaffDeadlineExtensionAuthorization` (aktivan nastavnik kursa, ili asistent kome je delegirana radnja `assignment.deadline.extend`); `EnrollmentStartAttemptAuthorization` bez hvatanja izuzetaka;
+  - član 4 je svoj deo isporučio u `Modules/AssignmentsAccess` (`AccessStartAttemptAuthorization`: aktivan nalog i aktivan student kursa; `AccessDeadlineExtensionAuthorization`: `assignment.manage` kroz `IAccessDecision`, samo nastavnik kursa). `AddAssignmentCommands` bez `AddAssignmentsAccess` sve odbija (`DenyAll*`);
   - član 1: `IAttemptStore` vraća `Result<Guid, AttemptStoreError>`; PostgreSQL skladišta bez `throw`; Development skladište rokova sada čuva rokove u memoriji uz D3 (audit zapis pre čuvanja roka);
   - član 2: `StartAttemptService` vraća `Result<Guid, StartAttemptError>` i poštuje individualni rok studenta (ASN-06) pri startu;
   - član 3: `ExtendDeadlineService` čita dodelu, članstvo i rok kao `Result`.

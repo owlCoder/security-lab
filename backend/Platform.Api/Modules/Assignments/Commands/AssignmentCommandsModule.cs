@@ -20,7 +20,7 @@ namespace Platform.Api.Modules.Assignments.Commands;
 /// Must run after AddAssignments (ASN-05 registers ICourseEnrollmentCheck, IGroupMembership and the repository)
 /// and before AddAccessControl(), which freezes the catalog of actions and policies.
 /// <para>
-/// Ports: authorization (member 4) is real in every environment. The stores (member 1) are PostgreSQL when
+/// Ports: authorization (member 4) comes from AddAssignmentsAccess; without it everything is denied. The stores (member 1) are PostgreSQL when
 /// ConnectionStrings:Assignments is set (AddAssignmentsPostgres, called after this method, replaces them); without
 /// it Development keeps them in memory and every other environment answers 503 (fail closed).
 /// Every port answers with a value (Result Pattern); nothing on the command path throws.
@@ -57,10 +57,11 @@ public static class AssignmentCommandsModule
         services.AddScoped<IAssignmentAuditWriter>(sp => sp.GetRequiredService<AssignmentAuditWriter>());
         services.AddScoped<IDeadlineExtensionAuditWriter>(sp => sp.GetRequiredService<AssignmentAuditWriter>());
 
-        // Member 4: start = an active student of the course (ICourseEnrollmentCheck); extension = an active teacher
-        // of the course, or an assistant with this action delegated (central membership, ACC-02). Both fail closed.
-        services.TryAddScoped<IStartAttemptAuthorization, EnrollmentStartAttemptAuthorization>();
-        services.TryAddScoped<IDeadlineExtensionAuthorization, CourseStaffDeadlineExtensionAuthorization>();
+        // Member 4: the real adapters come from AddAssignmentsAccess (Modules/AssignmentsAccess), registered before
+        // this method, so these TryAdd defaults only apply when it is missing: then nobody may start or extend
+        // (deny by default, ACC-05).
+        services.TryAddScoped<IStartAttemptAuthorization, DenyAllStartAttemptAuthorization>();
+        services.TryAddScoped<IDeadlineExtensionAuthorization, DenyAllDeadlineExtensionAuthorization>();
 
         // Member 1 without a database, Development only: both stores in memory (lost on restart). The deadline
         // store keeps D3: the success record goes to the central Audit module before the deadline is kept.

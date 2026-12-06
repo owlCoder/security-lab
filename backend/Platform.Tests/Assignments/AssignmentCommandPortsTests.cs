@@ -1,9 +1,6 @@
 // ASN-04 / ASN-06 TIM 15 (member 5): ports added for the commands to work end to end, all with the Result Pattern.
-//   CourseStaffDeadlineExtensionAuthorization (member 4), DevelopmentAttemptStore and
-//   DevelopmentDeadlineExtensionStore (member 1, Development only), ExternalCall (the one boundary).
-using Platform.Access.Contracts;
-using Platform.Access.Domain.Enums;
-using Platform.Access.Domain.Models;
+//   DevelopmentAttemptStore and DevelopmentDeadlineExtensionStore (member 1, Development only),
+//   ExternalCall (the one boundary). Authorization (member 4) is tested in AssignmentsAccessAdapterTests.
 using Platform.Api.Modules.Assignments.Commands;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Enums;
@@ -20,86 +17,6 @@ public sealed class AssignmentCommandPortsTests
     private static readonly Guid Teacher = Guid.Parse("dddddddd-0000-0000-0000-00000000000d");
     private const string Student = "aaaaaaaa-0000-0000-0000-00000000000a";
     private static readonly DateTimeOffset Due = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-    // ---- member 4: who may extend a deadline
-
-    [Test]
-    public async Task Extend_ActiveTeacherOfTheCourse_MayExtend()
-    {
-        var authorization = Authorization(new CourseMembership(
-            Teacher, Course, CourseRole.Teacher, MembershipStatus.Active, Delegated()));
-
-        Assert.That(await authorization.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D")), Is.True);
-    }
-
-    [Test]
-    public async Task Extend_AssistantOnlyWithTheActionDelegated()
-    {
-        var plain = Authorization(new CourseMembership(
-            Teacher, Course, CourseRole.Assistant, MembershipStatus.Active, Delegated()));
-        var delegated = Authorization(new CourseMembership(
-            Teacher, Course, CourseRole.Assistant, MembershipStatus.Active, Delegated(AssignmentCommandActions.DeadlineExtend)));
-
-        var withoutDelegation = await plain.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D"));
-        var withDelegation = await delegated.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D"));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(withoutDelegation, Is.False);
-            Assert.That(withDelegation, Is.True);
-        });
-    }
-
-    [TestCase(CourseRole.Student, MembershipStatus.Active)]
-    [TestCase(CourseRole.Teacher, MembershipStatus.Left)]
-    [TestCase(CourseRole.Teacher, MembershipStatus.Suspended)]
-    [TestCase(CourseRole.Unknown, MembershipStatus.Active)]
-    public async Task Extend_AnyoneElse_IsDenied(CourseRole role, MembershipStatus status)
-    {
-        var authorization = Authorization(new CourseMembership(Teacher, Course, role, status, Delegated()));
-
-        Assert.That(await authorization.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D")), Is.False);
-    }
-
-    [Test]
-    public async Task Extend_MembershipOfAnotherCourseOrAccount_IsDenied()
-    {
-        var otherCourse = Authorization(new CourseMembership(
-            Teacher, Guid.NewGuid(), CourseRole.Teacher, MembershipStatus.Active, Delegated()));
-        var otherAccount = Authorization(new CourseMembership(
-            Guid.NewGuid(), Course, CourseRole.Teacher, MembershipStatus.Active, Delegated()));
-
-        var course = await otherCourse.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D"));
-        var account = await otherAccount.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D"));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(course, Is.False);
-            Assert.That(account, Is.False);
-        });
-    }
-
-    [TestCase("teacher", "10000000-0000-0000-0000-000000000001")]
-    [TestCase("dddddddd-0000-0000-0000-00000000000d", "course")]
-    [TestCase("00000000-0000-0000-0000-000000000000", "10000000-0000-0000-0000-000000000001")]
-    public async Task Extend_InvalidIds_AreDeniedWithoutReading(string actor, string course)
-    {
-        var reader = new FixedMemberships(new CourseMembership(
-            Teacher, Course, CourseRole.Teacher, MembershipStatus.Active, Delegated()));
-
-        var allowed = await new CourseStaffDeadlineExtensionAuthorization(reader).CanExtendAsync(actor, Guid.NewGuid(), course);
-
-        Assert.That(allowed, Is.False);
-        Assert.That(reader.Calls, Is.Zero);
-    }
-
-    [Test]
-    public async Task Extend_MembershipSourceFails_IsDenied_AsAValue()
-    {
-        var authorization = new CourseStaffDeadlineExtensionAuthorization(new FixedMemberships(null, fail: true));
-
-        Assert.That(await authorization.CanExtendAsync(Teacher.ToString("D"), Guid.NewGuid(), Course.ToString("D")), Is.False);
-    }
 
     // ---- member 1 (Development): attempt store
 
@@ -224,12 +141,6 @@ public sealed class AssignmentCommandPortsTests
         Assert.ThrowsAsync<OperationCanceledException>(async () =>
             await ExternalCall.RunAsync<int>(() => throw new OperationCanceledException()));
 
-    private static CourseStaffDeadlineExtensionAuthorization Authorization(CourseMembership membership) =>
-        new(new FixedMemberships(membership));
-
-    private static IReadOnlySet<string> Delegated(params string[] actions) =>
-        new HashSet<string>(actions, StringComparer.Ordinal);
-
     private static StudentDeadlineOverride Override(Guid assignment, DateTimeOffset due, DateTimeOffset previous) =>
         ((Result<StudentDeadlineOverride, OverrideCreationError>.Success)StudentDeadlineOverride.Create(
             assignment, Student, due, previous, Teacher.ToString("D"), previous)).Value;
@@ -237,17 +148,6 @@ public sealed class AssignmentCommandPortsTests
     private static DeadlineExtensionAuditEntry Entry(StudentDeadlineOverride value) => new(
         DeadlineExtensionAuditOutcome.Success, value.AssignmentId, Course.ToString("D"), value.StudentId,
         value.PreviousDueAtUtc, value.DueAtUtc, ReasonCode: null);
-
-    private sealed class FixedMemberships(CourseMembership? membership, bool fail = false) : IMembershipReader
-    {
-        public int Calls { get; private set; }
-
-        public ValueTask<CourseMembership?> GetAsync(Guid accountId, Guid courseId, CancellationToken cancellationToken = default)
-        {
-            Calls++;
-            return fail ? throw new InvalidOperationException("membership down") : ValueTask.FromResult(membership);
-        }
-    }
 
     private sealed class FixedAuditWriter(AuditWriteResult result, bool fail = false) : IAuditWriter
     {

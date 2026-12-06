@@ -17,7 +17,7 @@ digraph DFD {
     G  [label="5\nGuardedStart\nAttemptService\n(ASN-07, Tim 16)", fillcolor="#f1f5f9", color="#64748b", style="filled,dashed"];
     U1 [label="6\nStartAttempt\nService\n(clan 2)", fillcolor="#dcfce7", color="#15803d"];
     U2 [label="7\nExtendDeadline\nService\n(clan 3)", fillcolor="#dcfce7", color="#15803d"];
-    AZ [label="8\nAutorizacija\n(clan 4)\nstudent kursa /\nnastavnik kursa", fillcolor="#dcfce7", color="#15803d"];
+    AZ [label="8\nAutorizacija\n(clan 4)\nAccess* adapteri\nstudent / nastavnik", fillcolor="#dcfce7", color="#15803d"];
 
     node [shape=cylinder, style=filled, fillcolor="#fef9c3", color="#a16207", width=1.2];
     D1 [label="D1 Sesije\n(Identity)"];
