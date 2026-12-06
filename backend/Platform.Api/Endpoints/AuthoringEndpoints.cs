@@ -32,13 +32,13 @@ public sealed record DraftResponse(
 public sealed record AuthoringErrorResponse(string Error, string CorrelationId);
 
 //the server assigns the draft id, owner, status and initial version; LabId is the id of an existing laboratory (LAB)
-public sealed record CreateDraftRequest(Guid? LabId, string? Title, string? Goal, string? Type);
+public sealed record CreateDraftRequest(Guid? LabId, string? Title, string? Goal, string? Type, IReadOnlyList<LabStepDto>? Steps = null);
 
 //copying a template needs the laboratory the new draft belongs to
 public sealed record CopyTemplateRequest(Guid? LabId);
 
 //ExpectedVersion identifies the draft version the author last loaded
-public sealed record UpdateDraftRequest(string? Title, string? Goal, string? Type, int ExpectedVersion);
+public sealed record UpdateDraftRequest(string? Title, string? Goal, string? Type, int ExpectedVersion, IReadOnlyList<LabStepDto>? Steps = null);
 
 //each item uses the existing draft response shared with AUT-06
 public sealed record DraftListResponse(IReadOnlyList<DraftResponse> Drafts, string CorrelationId);
@@ -82,11 +82,9 @@ public static class AuthoringEndpoints
         }
 
         //invalid content is an expected failure of the request, not an exception
-        var created = LabContent.Create(request.Title, request.Goal, type);
-        if (created is not AuthoringResult<LabContent>.Success { value: var content })
-        {
-            return MapError(CodeOf(created), correlationId);
-        }
+        var builtCreate = TryBuildContent(request.Title, request.Goal, request.Type, request.Steps, correlationId);
+        if (builtCreate.Error is not null) return builtCreate.Error;
+        var content = builtCreate.Content!;
 
         var result = await drafts.CreateDraftAsync(actorId, request.LabId ?? Guid.Empty, content, cancellationToken);
 
@@ -166,11 +164,9 @@ public static class AuthoringEndpoints
             return Error(StatusCodes.Status400BadRequest, "invalid_request", correlationId);
         }
 
-        var created = LabContent.Create(request.Title, request.Goal, type);
-        if (created is not AuthoringResult<LabContent>.Success { value: var content })
-        {
-            return MapError(CodeOf(created), correlationId);
-        }
+        var builtUpdate = TryBuildContent(request.Title, request.Goal, request.Type, request.Steps, correlationId);
+        if (builtUpdate.Error is not null) return builtUpdate.Error;
+        var content = builtUpdate.Content!;
 
         var result = await drafts.EditDraftAsync(
             actorId, draftId, request.ExpectedVersion, content, cancellationToken);
@@ -345,4 +341,42 @@ public static class AuthoringEndpoints
             d.Content.Type.ToString(),
             d.Content.Steps.Select(s => new LabStepDto(s.SequenceOrder, s.Title, s.Instruction)).ToList(),
             correlationId);
+
+    private static (LabContent? Content, IResult? Error) TryBuildContent(
+    string? title,
+    string? goal,
+    string? rawType,
+    IReadOnlyList<LabStepDto>? stepDtos,
+    string correlationId)
+    {
+        if (!Enum.TryParse<LabType>(rawType, out var type) || !Enum.IsDefined(type))
+        {
+            return (null, Error(StatusCodes.Status400BadRequest, "invalid_request", correlationId));
+        }
+
+        LabStep[]? steps = null;
+        if (stepDtos is not null)
+        {
+            try
+            {
+                steps = stepDtos
+                    .Select(s => s is null
+                        ? throw new DomainRuleException(AuthoringErrorCodes.InvalidStepSequence)
+                        : LabStep.Create(s.SequenceOrder, s.Title, s.Instruction))
+                    .ToArray();
+            }
+            catch (DomainRuleException)
+            {
+                return (null, Error(StatusCodes.Status400BadRequest, "invalid_request", correlationId));
+            }
+        }
+
+        var created = LabContent.Create(title, goal, type, steps);
+        if (created is not AuthoringResult<LabContent>.Success { value: var content })
+        {
+            return (null, MapError(CodeOf(created), correlationId));
+        }
+
+        return (content, null);
+    }
 }

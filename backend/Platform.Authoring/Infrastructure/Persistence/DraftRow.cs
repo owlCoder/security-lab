@@ -16,4 +16,5 @@ internal sealed class DraftRow
     public string Goal { get; set; } = "";
     public int LabType { get; set; }
     public int Version { get; set; }
+    public string StepsJson { get; set; } = "[]";
 }

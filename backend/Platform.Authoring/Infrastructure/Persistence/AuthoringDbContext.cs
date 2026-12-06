@@ -23,6 +23,7 @@ internal sealed class AuthoringDbContext(DbContextOptions<AuthoringDbContext> op
             row.Property(d => d.Title).HasMaxLength(LabContent.MaxTitleLength).IsRequired();
             row.Property(d => d.Goal).HasMaxLength(LabContent.MaxGoalLength).IsRequired();
             row.Property(d => d.Version).IsRequired();
+            row.Property(d => d.StepsJson).HasDefaultValue("[]").IsRequired();
             // Listing "my drafts" (AUT-01) filters by owner.
             row.HasIndex(d => d.OwnerId);
             // One draft per laboratory identity: revisions and publication refer to it (KT2).
