@@ -15,6 +15,9 @@ public sealed class PlatformIdentityDbContext(DbContextOptions<PlatformIdentityD
     public DbSet<ExternalLogin> ExternalLogins => Set<ExternalLogin>();
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
 
+    public DbSet<LockoutAuditOutboxEntry> LockoutAuditOutbox => Set<LockoutAuditOutboxEntry>();
+    public DbSet<LockoutAuditDelivery> LockoutAuditDeliveries => Set<LockoutAuditDelivery>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(SchemaName);

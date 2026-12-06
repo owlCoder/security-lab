@@ -82,7 +82,7 @@ hash i validnost sadržaja; dozvoljeno samoodobravanje ne nadoknađuje nedostaju
 | Prekoračen login IP limit | `auth.login.throttled/Denied`; Anonymous akter, bez resursa naloga i detalja zahtjeva. | Odgovor ostaje 429 sa `Retry-After`; pokušaj Audita ima ograničen rok. |
 | Prijava zaključanog naloga | `auth.login/Failure`, `reasonCode=account_locked`; Anonymous akter i potvrđeni nalog kao cilj. | Dokaz odbijene prijave, ne garantovan zapis trenutka nastanka blokade. |
 | Uspješno administratorsko otključavanje | `account.unlocked/Success`; potvrđeni administrator i ciljni nalog. | Promjena i Audit upis potvrđuju se zajedno; obim password/MFA integracije prati status dokument. |
-| Priprema zapisa nastanka blokade | `account.locked`; `AccountLockoutAuditMapper` koristi već sačuvane činjenice prelaza i Service kontekst. | Katalog, mapiranje i ponovljena isporuka imaju testove; runtime outbox i dispatcher su odvojena zavisnost. |
+| Priprema zapisa nastanka blokade | `account.locked`; `AccountLockoutAuditMapper` koristi već sačuvane činjenice prelaza i Service kontekst. | Katalog i mapper povezani su sa atomskim Identity outbox-om i dispatcher-om; ponovljena isporuka zadržava iste činjenice. |
 
 `Recorded` potvrđuje uspješan Audit upis unutar date transakcije; trajnost nastaje
 zajedničkim commit-om. Bez uspješnog obaveznog upisa REV promjena se poništava i

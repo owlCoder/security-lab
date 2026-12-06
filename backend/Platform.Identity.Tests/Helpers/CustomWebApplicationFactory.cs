@@ -63,6 +63,8 @@ public class CustomWebApplicationFactory<TProgram> : WebApplicationFactory<TProg
         });
         builder.ConfigureTestServices(services =>
         {
+            // Outbox tests dispatch explicitly; background delivery must not race Respawn or assertions.
+            services.PostConfigure<Platform.Identity.Options.Login.LockoutAuditOptions>(options => options.Enabled = false);
             // The real hasher at BCrypt's lowest cost: tests that hash or check passwords do not pay the app's cost.
             services.RemoveAll<IPasswordHasher>();
             services.AddSingleton<IPasswordHasher>(new BCryptPasswordHasher(workFactor: 4));

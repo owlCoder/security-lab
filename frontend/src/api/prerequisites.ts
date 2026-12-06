@@ -18,6 +18,25 @@ export type PrerequisiteResponse = {
   requiredLaboratoryId: string
 }
 
+export type PrerequisiteOption = { id: string; title: string }
+
+// Reuse the authorized catalogue; do not create another visibility/search policy.
+export async function getPrerequisiteOptions(): Promise<ApiResult<PrerequisiteOption[]>> {
+  const result = await apiRequest<unknown>('GET', '/api/catalog/')
+  if (!result.ok) return result
+  if (!Array.isArray(result.data)) return invalidResponse()
+  const options: PrerequisiteOption[] = []
+  const ids = new Set<string>()
+  for (const item of result.data) {
+    if (!item || typeof item !== 'object' ||
+      typeof item.id !== 'string' || !item.id.trim() ||
+      typeof item.title !== 'string' || !item.title.trim() || ids.has(item.id)) return invalidResponse()
+    ids.add(item.id)
+    options.push({ id: item.id, title: item.title })
+  }
+  return { ok: true, data: options }
+}
+
 const BASE = '/api/laboratories'
 
 // Poruke za kodove koje vraća server (PrerequisitesController).

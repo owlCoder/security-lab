@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { authoringErrorMessage, createDraftFromTemplate } from '../api/authoring'
+import { authoringErrorMessage, createDraftFromTemplate, draftSaveErrorMessage, updateDraft } from '../api/authoring'
 import { searchLabs, type LabSummary } from '../api/labs'
 import type { LabDraft, LabTemplate } from '../types/authoring'
 
@@ -20,6 +20,9 @@ export default function TemplateDetailPage({ template, onBack }: Props) {
   const [draft, setDraft] = useState<LabDraft | null>(null)
   const [title, setTitle] = useState('')
   const [goal, setGoal] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   // Spisak laboratorija dolazi iz LAB-05 pretrage; server i dalje proverava pravo nad izabranom laboratorijom.
   useEffect(() => {
@@ -71,6 +74,32 @@ export default function TemplateDetailPage({ template, onBack }: Props) {
       setGoal('')
     } else {
       setError(authoringErrorMessage(r.error))
+    }
+  }
+
+  // Prazno polje znaci "ostavi trenutnu vrednost" (prikazana je kao nagovestaj); server ipak sam proverava sadrzaj.
+  const canSave = draft !== null && !saving && (title.trim() !== '' || goal.trim() !== '')
+
+  async function save() {
+    if (!draft || !canSave) return
+    setSaving(true)
+    setSaved(false)
+    setSaveError(null)
+    const r = await updateDraft(draft.id, {
+      title: title.trim() !== '' ? title.trim() : draft.title,
+      goal: goal.trim() !== '' ? goal.trim() : draft.goal,
+      type: draft.type,
+      expectedVersion: draft.version,
+    })
+    setSaving(false)
+    if (r.ok) {
+      // Novi odgovor nosi novu verziju, pa sledece cuvanje salje tacnu expectedVersion.
+      setDraft(r.data)
+      setTitle('')
+      setGoal('')
+      setSaved(true)
+    } else {
+      setSaveError(draftSaveErrorMessage(r.error))
     }
   }
 
@@ -140,7 +169,7 @@ export default function TemplateDetailPage({ template, onBack }: Props) {
           {selectedLab && <p className="muted">Laboratorija: {selectedLab.title}</p>}
           <p className="muted">Status: {draft.status} · Verzija: {draft.version}</p>
 
-          <form onSubmit={e => e.preventDefault()}>
+          <form onSubmit={e => { e.preventDefault(); void save() }}>
             <label htmlFor="draft-title">Naslov</label>
             <input
               id="draft-title"
@@ -148,6 +177,7 @@ export default function TemplateDetailPage({ template, onBack }: Props) {
               onChange={e => setTitle(e.target.value)}
               placeholder={draft.title}
               maxLength={120}
+              disabled={saving}
             />
 
             <label htmlFor="draft-goal">Cilj</label>
@@ -158,15 +188,17 @@ export default function TemplateDetailPage({ template, onBack }: Props) {
               placeholder={draft.goal}
               maxLength={2000}
               rows={4}
+              disabled={saving}
             />
 
-            <button type="submit" disabled>Sačuvaj</button>
-            <p className="muted">Čuvanje unosa biće moguće kada backend izloži izmenu nacrta (AUT-01).</p>
+            <button type="submit" disabled={!canSave}>{saving ? 'Čuvanje…' : 'Sačuvaj'}</button>
+            {saved && <p className="alert alert-success" aria-live="polite">Sačuvano.</p>}
+            {saveError && <p className="alert alert-error" role="alert">{saveError}</p>}
           </form>
 
           <button
             className="secondary"
-            onClick={() => { setDraft(null); setLabId(''); setLabQuery('') }}
+            onClick={() => { setDraft(null); setLabId(''); setLabQuery(''); setSaved(false); setSaveError(null) }}
           >
             Kreiraj još jedan
           </button>

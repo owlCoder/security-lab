@@ -2,7 +2,7 @@
 
 **Autor:** Luka Kukić · Tim 4
 
-**Uputstvo pregledano:** 5.12.2026, osnova `main` commit `c667b7ac`.
+**Uputstvo pregledano:** 6.12.2026, osnova `main` commit `2ae9d56e`.
 
 Demonstracija prati eksplicitna prava i Audit integraciju. Status zajedničkih
 operacija je u [KT2-STATUS](KT2-STATUS.md), a prikaz tokova u [DFD-u](DATA-FLOW.md).
@@ -27,6 +27,14 @@ Za demonstraciju revizija dodatno moraju postojati:
 | Politika objave za taj kurs | Određuje nezavisno odobravanje; odsustvo politike nije dozvola. |
 | Eksplicitna prava autora i pregledavača | Uloga ne zamjenjuje course/action grantove. |
 | Primijenjene poslovne, permission i Audit migracije | REV promjena i Audit koriste istu fizičku PostgreSQL bazu za zajedničku transakciju. |
+
+Za Development demonstraciju koristiti zajednički [REV seed](../../../README.md)
+iz #595: `LabDemo__Enabled=true`, Identity/Laboratories/Audit migracije i
+`Seed__DevelopmentPassword` iz lokalnog `.env`. Nastavnici su `teacher@example.com`
+i `teacher2@example.com`; potrebna je stvarna cookie prijava i obavezni MFA.
+Seed daje četiri revizije i eksplicitna kursna prava. Sintetska istorija objavljene
+revizije nema poslovne Audit događaje: AUD-02 dokazati novom stvarnom operacijom
+ili HTTP integracionim testom, ne čitanjem tog seed primjera.
 
 Za dodjelu jednog prava koristi se [provision-permission.sql](provision-permission.sql)
 sa administrativnim kredencijalima i psql parametrima `user_id`, `course_id`, `action`.
@@ -94,22 +102,25 @@ Prijava zaključanog naloga daje `auth.login/Failure` sa `account_locked`, gener
 dotnet test backend/Platform.Identity.Tests/Platform.Identity.Tests.csproj --configuration Release --filter "FullyQualifiedName~AccountUnlockIntegrationTests|FullyQualifiedName~AccountAdministrationDecisionTests"
 ```
 
-Na pregledanoj osnovi main-a demonstrira se password otključavanje. Pokazati
-provjeru administratora, zabranu samootključavanja, `account.unlocked/Success`,
-UTC rok blokade i rollback kada Audit ne uspije. MFA-only/both proširenje iz
-[#547](https://github.com/owlCoder/security-lab/pull/547) nije predstavljeno kao
-mergovano; nakon spajanja proširiti demonstraciju prema novim testovima.
+Na ovoj osnovi je spojen [#547](https://github.com/owlCoder/security-lab/pull/547).
+Pokazati password-only, MFA-only i obje blokade, provjeru administratora, zabranu
+samootključavanja i `account.unlocked/Success` sa `lockoutKind=password/mfa/both`.
+Pokazati rollback kada Audit ne uspije i uspješan ispravan TOTP nakon otključavanja.
+Otključavanje ne isključuje MFA i ne dodjeljuje prava odobravanja revizije.
 
-## 5. Priprema i ponovljena isporuka `account.locked`
+## 5. Atomski nastanak blokade i ponovljena isporuka `account.locked`
 
 ```powershell
-dotnet test backend/Platform.Identity.Tests/Platform.Identity.Tests.csproj --configuration Release --filter "FullyQualifiedName~AccountLockoutAuditMapperTests|FullyQualifiedName~AccountLockoutAuditIntegrationTests"
+dotnet test backend/Platform.Identity.Tests/Platform.Identity.Tests.csproj --configuration Release --filter "FullyQualifiedName~LockoutAudit"
 ```
 
-Pokazati mapiranje sačuvanih činjenica prelaza, Service kontekst, isti ID i sadržaj
-pri retry-u i odbijanje promijenjenog sadržaja pod istim ID-jem. Integracioni test
-upisuje pripremljenu poruku kroz javni writer. Time nije dokazan runtime outbox,
-atomsko hvatanje prelaza u credential store-u ili aktivan dispatcher.
+Pokazati oba credential puta i atomsku promjenu naloga/outbox-a, Service kontekst,
+serversku korelaciju i iste činjenice pri retry-u. `LockoutAuditOutboxIntegrationTests`
+provjerava rollback, lease i konkurenciju. `LockoutAuditDeliveryIntegrationTests`
+provjerava stvarni ograničeni Audit writer, oporavak, novu instancu hosta poslije
+Recorded bez ack-a, dva dispatchera i automatski worker bez HTTP zahtjeva.
+Migraciju i prava pripremiti prema [Identity uputstvu](../identity/IDN-05-lockout-transition-audit.md).
+Isključivanje workera ne isključuje čuvanje; nedostupan Audit ne uklanja blokadu.
 
 ## Šira provjera i trag rezultata
 
@@ -121,7 +132,9 @@ Broj prošlih, neuspješnih i preskočenih testova čita se iz konkretnog izvrš
 Uz rezultat navesti commit i datum; ciljane grupe se ne dodaju ponovo zbiru pune
 kampanje. Logovi i TRX ostaju u git-ignored `TestResults` direktorijumu.
 
-Ova dokumentaciona dopuna nije nova puna backend kampanja. Prije odbrane treba
+Završna provjera ove dopune: backend 7743 prošlo, 0 palo, 267 preskočeno;
+Identity 2269/0/0, Audit 850/0/0, svih 26 novih slučajeva prošlo. Projekti i novi
+slučajevi sadržani su u ukupnom zbiru. Detalji i granice su u KT2-STATUS. Prije odbrane treba
 probno izvršiti odabranu demonstraciju prema uputstvu, na verziji koja se predaje.
 Na odbrani samostalno objasniti politike, Audit mapere, transakciju i ponašanje
 pri kvaru. [AI-USAGE](AI-USAGE.md) bilježi pomoć pri pripremi rada.

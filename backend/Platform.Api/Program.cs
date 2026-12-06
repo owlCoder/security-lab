@@ -79,6 +79,7 @@ using MembershipCourseReader = Platform.Membership.Contracts.ICourseReader;
 using PlatformAccessDecision = Platform.Access.Contracts.IAccessDecision;
 using Team21AccountStatusReader = Team21.Acc.Core.Groups.Visibility.Interfaces.IAccountStatusReader;
 using Team21MembershipReader = Team21.Acc.Core.Groups.Visibility.Interfaces.ICourseMembershipReader;
+using Platform.Api.Modules.AssignmentsAccess;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddTeam21Acc();
@@ -170,6 +171,10 @@ builder.Services.AddRevisionReviews();
 builder.Services.AddAssignments(builder.Environment);
 // ASN-04 / ASN-06 (Team 15, member 5): start attempt and deadline extension commands, their audit adapter and
 // fail-closed defaults for ports owned by other members. After AddAssignments, before AddAccessControl().
+// ASN-04 / ASN-06 (Team 15, member 4): the real authorization adapters. They must be registered after
+// AddAssignments and before AddAssignmentCommands, so they win over the Development ports.
+builder.Services.AddAssignmentsAccess();
+// ASN-04 / ASN-06 (Team 15, member 5): commands, audit adapter and API.
 builder.Services.AddAssignmentCommands(builder.Environment);
 // ASN-04 / ASN-06 (Team 15, member 1): persistent stores replace the fail-closed defaults only when
 // the dedicated connection is configured. Production never falls back to in-memory storage.

@@ -367,6 +367,7 @@ public sealed class LoginEndpointRateLimitingTests
             builder.UseSetting("RateLimiting:Login:WindowSeconds", "60");
             builder.ConfigureTestServices(services =>
             {
+                services.PostConfigure<Platform.Identity.Options.Login.LockoutAuditOptions>(options => options.Enabled = false);
                 services.RemoveAll<ICredentialVerifier>();
                 services.AddSingleton<ICredentialVerifier>(Credentials);
                 services.RemoveAll<ISessionCreator>();

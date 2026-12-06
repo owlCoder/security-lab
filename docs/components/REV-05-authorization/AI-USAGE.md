@@ -4,7 +4,7 @@
 
 **Obim:** individualni doprinos autorizaciji REV-05 i Audit integraciji REV-05/IDN-05.
 
-**Evidencija ažurirana:** 5.12.2026.
+**Evidencija ažurirana:** 6.12.2026.
 
 Dokument evidentira upotrebu AI pomoći prema odjeljku 10.1 Pravila polaganja.
 Odnosi se na Lukin rad; ne opisuje alate koje su koristili drugi članovi tima.
@@ -63,3 +63,12 @@ tokeni, cookie-ji ili lokalne tajne iz konfiguracije.
 Za tehničke odluke vidjeti [README](README.md), [DFD](DATA-FLOW.md) i
 [Result Pattern](RESULT-PATTERN.md). Pokretanje i demonstraciju opisuje
 [KT2-DEMO](KT2-DEMO.md).
+
+## Dopuna — trajni IDN-05 Audit tok, 6.12.2026.
+
+Codex je prema ranije pripremljenom zajedničkom planu pomogao izraditi Identity
+outbox tabele/migraciju, atomsko čuvanje u credential store-u, javni store ugovor,
+dispatcher, worker i regresione testove. Pripremljeni su runtime grantovi i
+usaglašena dokumentacija/DFD. Ovo uključuje pisanje produkcionog koda, ne samo
+analizu. Rezultati provjera navode se u KT2-STATUS uz osnovu i obim; konačno
+prihvatanje i samostalno objašnjenje ostaju odgovornost autora.

@@ -15,8 +15,9 @@ import MyAssignmentsPage from './pages/MyAssignmentsPage'
 import Acc06 from './components/acc06/Acc06'
 import RevisionDetailPage from './pages/RevisionDetailPage'
 import RevisionListPage from './pages/RevisionListPage'
+import DraftsRoute from './pages/DraftsRoute'
+import { isDraftsApiEnabled } from './api/draftsApiMode'
 import LabCatalog from './components/catalog/LabCatalog'
-import DraftsPage from './pages/DraftsPage'
 import AuthoringSection from './components/authoring/AuthoringSection'
 import LabVisibilitySection from './labs/LabVisibilitySection'
 import TeacherMetadataPage from './pages/TeacherMetadataPage'
@@ -296,10 +297,10 @@ export default function App() {
           <Route path="catalog" element={<LabCatalog />} />
           <Route path="login-history" element={<LoginHistoryPage />} />
           {/*
-            AUT-01: demo stranica nacrta (samo lokalno stanje, ništa se ne čuva).
-            Ruta postoji samo u razvojnom režimu, ne i u produkcionom buildu.
+            AUT-01: nacrti zadataka. Bez serverskog režima (VITE_DRAFTS_API=true) stranica je demo
+            sa lokalnim stanjem, pa ruta postoji samo u razvojnom režimu, ne i u produkcionom buildu.
           */}
-          {import.meta.env.DEV && <Route path="drafts" element={<DraftsPage />} />}
+          {(import.meta.env.DEV || isDraftsApiEnabled()) && <Route path="drafts" element={<DraftsRoute />} />}
           {/* ASN-02 (team 16) */}
           <Route path="my-assignments" element={<MyAssignmentsPage />} />
         </Route>

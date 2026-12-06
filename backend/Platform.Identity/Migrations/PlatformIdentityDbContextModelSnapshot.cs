@@ -129,6 +129,103 @@ namespace Platform.Identity.Migrations
                     b.ToTable("external_logins", "identity");
                 });
 
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditDelivery", b =>
+                {
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<DateTimeOffset?>("AcknowledgedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("acknowledged_at");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempts");
+
+                    b.Property<Guid?>("ClaimToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("claim_token");
+
+                    b.Property<DateTimeOffset?>("ClaimedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("claimed_until");
+
+                    b.Property<string>("LastFailure")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("last_failure");
+
+                    b.Property<DateTimeOffset>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<DateTimeOffset?>("ParkedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("parked_at");
+
+                    b.HasKey("EventId");
+
+                    b.HasIndex("NextAttemptAt", "EventId")
+                        .HasDatabaseName("ix_lockout_audit_due")
+                        .HasFilter("acknowledged_at IS NULL AND parked_at IS NULL");
+
+                    b.ToTable("lockout_audit_deliveries", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_lockout_delivery_attempts", "attempts >= 0");
+
+                            t.HasCheckConstraint("ck_lockout_delivery_claim", "(claim_token IS NULL) = (claimed_until IS NULL)");
+
+                            t.HasCheckConstraint("ck_lockout_delivery_failure", "last_failure IS NULL OR last_failure IN ('unavailable', 'event_id_conflict', 'invalid_saved_facts', 'rejected')");
+
+                            t.HasCheckConstraint("ck_lockout_delivery_terminal", "acknowledged_at IS NULL OR parked_at IS NULL");
+                        });
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditOutboxEntry", b =>
+                {
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTimeOffset>("LockoutEnd")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lockout_end");
+
+                    b.Property<DateTimeOffset>("LockoutStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("lockout_started_at");
+
+                    b.Property<Guid>("ServiceActorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("service_actor_id");
+
+                    b.HasKey("EventId");
+
+                    b.HasIndex("AccountId");
+
+                    b.ToTable("lockout_audit_outbox", "identity", t =>
+                        {
+                            t.HasCheckConstraint("ck_lockout_audit_correlation", "correlation_id ~ '^[A-Za-z0-9._-]{1,64}$'");
+
+                            t.HasCheckConstraint("ck_lockout_audit_ids", "event_id <> '00000000-0000-0000-0000-000000000000'::uuid AND service_actor_id <> '00000000-0000-0000-0000-000000000000'::uuid");
+
+                            t.HasCheckConstraint("ck_lockout_audit_times", "isfinite(lockout_started_at) AND isfinite(lockout_end) AND lockout_end > lockout_started_at");
+                        });
+                });
+
             modelBuilder.Entity("Platform.Identity.Entities.MfaCredentials", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -355,6 +452,24 @@ namespace Platform.Identity.Migrations
                 });
 
             modelBuilder.Entity("Platform.Identity.Entities.ExternalLogin", b =>
+                {
+                    b.HasOne("Platform.Identity.Entities.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditDelivery", b =>
+                {
+                    b.HasOne("Platform.Identity.Entities.LockoutAuditOutboxEntry", null)
+                        .WithOne()
+                        .HasForeignKey("Platform.Identity.Entities.LockoutAuditDelivery", "EventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Platform.Identity.Entities.LockoutAuditOutboxEntry", b =>
                 {
                     b.HasOne("Platform.Identity.Entities.UserAccount", null)
                         .WithMany()

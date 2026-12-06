@@ -1,7 +1,7 @@
 # DFD - Lukin dio REV-05 / IDN-05
 
 Autor: Luka Kukić. Obim: eksplicitna prava pristupa i koriscenje Audit ugovora.
-Vizuelna verzija: 3.12.2026.
+Glavni prikaz: 3.12.2026; dopuna otključavanja usklađena 6.12.2026.
 PNG je prikaz dijagrama u dokumentu, a SVG je isti prikaz za uvecavanje i uredjivanje.
 
 Ovo je pojednostavljeni DFD za demonstraciju individualnog doprinosa. Poslovni
@@ -19,7 +19,7 @@ Jedno logicko skladiste ne znaci obavezno jednu fizicku bazu.
 
 REV i login su odvojeni vodoravni prikazi iste serverske granice. P4 i D4 su
 ponovljeni simboli istog Audit procesa i skladista, radi izbjegavanja ukrstanja.
-Predlozeni outbox za nastanak blokade nije prikazan kao zavrsen.
+Trajni password prelaz ima zasebnu dopunu toka ispod glavnog prikaza.
 
 ![DFD - REV, login i Audit sa jasno oznacenim vezama](diagrams/luka-dfd-overview.png)
 
@@ -43,7 +43,7 @@ Predlozeni outbox za nastanak blokade nije prikazan kao zavrsen.
   Neuspjeh audita ne mijenja vec nastali odgovor 429.
 - Prijava zakljucanog naloga daje `auth.login/Failure` sa razlogom
   `account_locked`: akter je Anonymous, a potvrdeni nalog je cilj. To nije poseban,
-  garantovan Audit zapis trenutka nastanka blokade.
+  Audit zapis trenutka nastanka blokade; njega sada proizvodi trajni tok `account.locked` ispod.
 
 ## Detalji REV provjera i negativnih tokova
 
@@ -114,8 +114,9 @@ prava; migracije i administrativno odrzavanje su odvojeni od web zahtjeva.
 ## Dopuna: administratorsko otkljucavanje
 
 Ovo je dopunski prikaz zasebne operacije, a ne druga verzija glavnog dijagrama.
-Prikazana operacija uklanja blokadu lozinke; ne predstavlja zavrsenu integraciju
-otkljucavanja MFA blokade.
+Prikazana operacija uklanja aktivnu blokadu lozinke, MFA blokadu ili obje.
+Integracija je spojena kroz [#547](https://github.com/owlCoder/security-lab/pull/547).
+D3 ovdje uključuje nalog i MFA brojače/rok blokade, bez prikazivanja TOTP tajne.
 
 ![DFD - administratorsko otkljucavanje i transakcioni Audit](diagrams/luka-dfd-unlock.png)
 
@@ -123,8 +124,47 @@ otkljucavanja MFA blokade.
 
 `account.unlock` je sistemska akcija. Servis dodatno provjerava administratora
 i zabranjuje samootkljucavanje. Uspjesan `account.unlocked` ima potvrdenog aktera,
-ciljni nalog i `lockoutKind=password`. Promjena stanja i Audit upis potvrde se
+ciljni nalog i `lockoutKind=password`, `mfa` ili `both`. Promjena stanja i Audit upis potvrde se
 zajedno; neuspjeh pripreme dogadjaja ili upisa ne smije dovesti do commit-a.
+
+## Dopuna: trajni password prelaz i isporuka
+
+Ovo je dodatni tok IDN-05, ne druga verzija prethodnih procesa. Serverska granica
+obuhvata credential adapter, trajne Identity činjenice/stanje isporuke i Audit
+procese. D5/D6 su dva logička skladišta u Identity bazi; postojeći P4/D4 označavaju
+isti javni Audit tok i istoriju iz glavnog prikaza.
+
+```mermaid
+flowchart LR
+  subgraph SERVER["Serverska granica povjerenja — trajni password prelaz"]
+    P3(("P3: aktiviranje
+password blokade"))
+    D3[("D3: nalozi i blokade")]
+    D5[("D5: nepromjenljive
+činjenice prelaza")]
+    D6[("D6: lease, retry
+i potvrda isporuke")]
+    P7(("P7: dispatcher"))
+    P4(("P4: javni Audit writer"))
+    D4[("D4: Audit zapisi")]
+    P3 -->|"blokada — ista SQL naredba"| D3
+    P3 -->|"ID, akter, korelacija, vremena — ista naredba"| D5
+    P3 -->|"početno stanje — ista naredba"| D6
+    D5 -->|"iste sačuvane činjenice"| P7
+    D6 -->|"dospjela poruka i claim token"| P7
+    P7 -->|"claim / Recorded potvrda / retry / park"| D6
+    P7 -->|"account.locked, Service kontekst, isti EventId"| P4
+    P4 -->|"Recorded / Rejected / Unavailable"| P7
+    P4 -->|"validiran događaj / deduplikacija"| D4
+    D4 -->|"potvrda upisa ili isti postojeći zapis"| P4
+  end
+```
+
+Nezavisni worker čita bazu poslije završetka HTTP zahtjeva i nakon restarta.
+Kvar Audita ne uklanja potvrđenu blokadu; Unavailable ostavlja retry, trajno
+odbijanje parkira poruku uz alarm. Bez Recorded nema potvrde isporuke.
+Ovaj tok nije direktan transakcioni REV/unlock upis i ne dodaje MFA prelaze.
+Detalji i granice su u [Identity dokumentu](../identity/IDN-05-lockout-transition-audit.md).
 
 ## Granice prikaza i osjetljivi podaci
 

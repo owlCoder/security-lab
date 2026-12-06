@@ -70,6 +70,7 @@ public sealed partial class RevisionHttpWorkflowTests
             // test configuration callback. Rebind real adapters to the isolated DB.
             builder.ConfigureTestServices(services =>
             {
+                services.PostConfigure<Platform.Identity.Options.Login.LockoutAuditOptions>(options => options.Enabled = false);
                 var connection = database.GetConnectionString();
                 services.AddDbContext<PlatformIdentityDbContext>(options => options.UseNpgsql(connection,
                     postgres => postgres.MigrationsHistoryTable("__EFMigrationsHistory", "identity")));

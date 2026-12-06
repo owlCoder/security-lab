@@ -94,7 +94,7 @@ vise nije moguce da prijave kvar. Framework tipovi u ILogger.Log potpisima ostaj
 Ostali Identity servisi i standardna ValidateOnStart konfiguracija nisu ovim
 proglaseni refaktorisanim.
 
-### Otvorena design-time granica: RevisionSecurityDbContextFactory
+### Design-time konfiguraciona granica: RevisionSecurityDbContextFactory
 
 Jedini preostali eksplicitni prekid u navedenim REV fajlovima je provjera
 `REVISION_SECURITY_MIGRATION_CONNECTION_STRING` u design-time factory-ju. Nije
@@ -107,10 +107,12 @@ konekcija, runtime kredencijali ili druga baza bi promijenili sigurnosnu granicu
 Prekid procesa bi bio destruktivniji od postojece provjere. Zato ova jedna linija
 ostaje vidljiva i ne predstavlja se kao rijesena provjera sa nula pogodaka.
 
-Za asistenta: da li je dozvoljen postojeci prekid design-time komande kada
-migraciona konfiguracija nedostaje? Ako nije, treba posebno dogovoriti zamjenu
-design-time ulazne tacke alatom koji moze vratiti neuspjesan rezultat i izlazni
-kod, uz ocuvanje odvojenih migracionih kredencijala. Ne zaobilaziti provjeru.
+Asistent je u odgovoru koji je Luka dostavio dozvolio tehničke kvarove pretvorene
+u Result, standardno otkazivanje i izuzetak zbog neispravne konfiguracije pri
+pokretanju. Ova provjera pripada konfiguracionoj granici EF alata, ne očekivanoj
+poslovnoj grešci. Ne tvrdi se da repozitorijum ima nula upotreba izuzetaka. Ako se
+uvedu stroža posebna pravila za EF alat, zamjenu treba dogovoriti uz očuvanje
+odvojenih migracionih kredencijala; ne zaobilaziti provjeru niti vraćati null.
 
 ## Provjera
 

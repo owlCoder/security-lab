@@ -308,6 +308,7 @@ public sealed class MfaEndpointRateLimitingTests
             builder.UseSetting("RateLimiting:Login:PermitLimit", permitLimit.ToString());
             builder.ConfigureTestServices(services =>
             {
+                services.PostConfigure<Platform.Identity.Options.Login.LockoutAuditOptions>(options => options.Enabled = false);
                 services.RemoveAll<IMfaService>();
                 services.AddSingleton<IMfaService>(Mfa);
                 services.RemoveAll<ISessionManager>();

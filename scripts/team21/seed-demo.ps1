@@ -682,6 +682,9 @@ GRANT CONNECT ON DATABASE $Database TO t21demo_identity, t21demo_membership, t21
 GRANT USAGE ON SCHEMA identity TO t21demo_identity;
 GRANT SELECT ON identity.accounts, identity.sessions, identity.mfa_credentials, identity."__EFMigrationsHistory" TO t21demo_identity;
 GRANT INSERT, UPDATE ON identity.accounts, identity.sessions, identity.mfa_credentials TO t21demo_identity;
+-- Every password-login statement checks these INSERT rights, even below the lockout threshold.
+GRANT SELECT, INSERT ON identity.lockout_audit_outbox TO t21demo_identity;
+GRANT SELECT, INSERT, UPDATE ON identity.lockout_audit_deliveries TO t21demo_identity;
 GRANT USAGE ON SCHEMA membership TO t21demo_membership;
 GRANT SELECT ON membership."CourseMembers", membership."__EFMigrationsHistory" TO t21demo_membership;
 GRANT INSERT ON membership."CourseMembers" TO t21demo_membership;
@@ -827,6 +830,9 @@ GRANT SELECT ON audit."__EFMigrationsHistory" TO t21demo_identity, t21demo_membe
     Test-Fact 'persistent Audit records of the seed mutations' ($audit.Count -gt 0) ($audit -join ', ')
     $grants = @(Invoke-Sql "SELECT count(*) FROM information_schema.role_table_grants WHERE grantee IN ('t21demo_identity','t21demo_membership','t21demo_team21','securitylab_audit_runtime') AND (privilege_type IN ('DELETE','TRUNCATE') OR (table_schema = 'audit' AND privilege_type = 'UPDATE'));")
     Test-Fact 'runtime roles: no DELETE/TRUNCATE, no UPDATE on Audit' ($grants[0] -eq '0') ''
+    $outboxGrants = @(Invoke-Sql "SELECT (has_table_privilege('t21demo_identity', 'identity.lockout_audit_outbox', 'SELECT') AND has_table_privilege('t21demo_identity', 'identity.lockout_audit_outbox', 'INSERT') AND NOT has_table_privilege('t21demo_identity', 'identity.lockout_audit_outbox', 'UPDATE,DELETE,TRUNCATE') AND has_table_privilege('t21demo_identity', 'identity.lockout_audit_deliveries', 'SELECT') AND has_table_privilege('t21demo_identity', 'identity.lockout_audit_deliveries', 'INSERT') AND has_table_privilege('t21demo_identity', 'identity.lockout_audit_deliveries', 'UPDATE') AND NOT has_table_privilege('t21demo_identity', 'identity.lockout_audit_deliveries', 'DELETE,TRUNCATE'))::text;")
+    Test-Fact 'Identity outbox: capture/delivery grants, no mutation of saved facts' ($outboxGrants[0] -eq 'true') ''
+
     $state | Add-Member -NotePropertyName lastSeed -NotePropertyValue ([DateTimeOffset]::UtcNow.ToString('o')) -Force
     Save-State $state
 

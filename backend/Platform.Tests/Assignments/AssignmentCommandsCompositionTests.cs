@@ -9,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Platform.Access.Middleware;
 using Platform.Api.Modules.Assignments.Commands;
+using Platform.Api.Modules.AssignmentsAccess;
 using Platform.Assignments.Contracts;
 using Platform.Assignments.Domain.Models;
 using Platform.Assignments.Domain.Results;
@@ -16,10 +17,10 @@ using Platform.Assignments.Domain.Results;
 namespace Platform.Tests.Assignments;
 
 // Host composition of the assignment commands: the real Development host, nothing replaced.
-// Authorization (member 4) is real in every environment: start = an active student of the course, extension = an
-// active teacher (or an assistant with the action delegated). Without ConnectionStrings:Assignments the stores
-// (member 1) are in memory in Development only; every other environment answers 503 (fail closed).
-// Result Pattern: no port throws; an unavailable port answers with a value.
+// The authorization ports are the real adapters of member 4 (AddAssignmentsAccess), registered before
+// AddAssignmentCommands, so they win over its deny-all defaults. They still fail closed for invalid input (ACC-05).
+// Without ConnectionStrings:Assignments the stores (member 1) are in memory in Development only; every other
+// environment answers 503 (fail closed). Result Pattern: no port throws; an unavailable port answers with a value.
 [TestFixture]
 public sealed class AssignmentCommandsCompositionTests
 {
@@ -32,7 +33,7 @@ public sealed class AssignmentCommandsCompositionTests
     public void TearDown() => _factory.Dispose();
 
     [Test]
-    public async Task DefaultPorts_InDevelopment()
+    public async Task AuthorizationPorts_AreTheRealAdapters_InDevelopment()
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
@@ -46,8 +47,8 @@ public sealed class AssignmentCommandsCompositionTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(start, Is.TypeOf<EnrollmentStartAttemptAuthorization>());
-            Assert.That(extend, Is.TypeOf<CourseStaffDeadlineExtensionAuthorization>());
+            Assert.That(start, Is.TypeOf<AccessStartAttemptAuthorization>());
+            Assert.That(extend, Is.TypeOf<AccessDeadlineExtensionAuthorization>());
             Assert.That(canStart, Is.False);
             Assert.That(canExtend, Is.False);
             Assert.That(services.GetRequiredService<IAttemptStore>(), Is.TypeOf<DevelopmentAttemptStore>());
@@ -55,7 +56,8 @@ public sealed class AssignmentCommandsCompositionTests
         });
     }
 
-    // Outside Development nothing is kept in memory: both stores stay unavailable (API 503), authorization is real.
+    // Outside Development nothing is kept in memory: both stores stay unavailable (API 503). Without
+    // AddAssignmentsAccess (member 4) nobody may start or extend.
     [Test]
     public void Stores_OutsideDevelopment_AreUnavailable()
     {
@@ -68,7 +70,7 @@ public sealed class AssignmentCommandsCompositionTests
 
         Assert.That(store.ImplementationType, Is.EqualTo(typeof(UnavailableAttemptStore)));
         Assert.That(deadlines.ImplementationType, Is.EqualTo(typeof(UnavailableDeadlineExtensionStore)));
-        Assert.That(extend.ImplementationType, Is.EqualTo(typeof(CourseStaffDeadlineExtensionAuthorization)));
+        Assert.That(extend.ImplementationType, Is.EqualTo(typeof(DenyAllDeadlineExtensionAuthorization)));
         Assert.That(services.Any(d => d.ServiceType == typeof(DevelopmentAttemptStore)), Is.False);
     }
 

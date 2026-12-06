@@ -24,21 +24,29 @@ export function labTypeLabel(type: LabType): string {
   return LAB_TYPES.find(labType => labType.value === type)?.label ?? type
 }
 
-// LAB-04: nacrt, objavljena, arhivirana.
-// Uskladiti nazive sa backendom (članovi 1 i 2) pre povezivanja.
-export type DraftStatus = 'Draft' | 'Published' | 'Archived'
+// Stanja radne kopije prate DraftStatus iz authoring modula: Draft i InReview.
+// Objavljeno i arhivirano stanje pripada reviziji (REV-01), a ne nacrtu.
+export type DraftStatus = 'Draft' | 'InReview'
 
 const DRAFT_STATUS_LABELS: Record<DraftStatus, string> = {
   Draft: 'Nacrt',
-  Published: 'Objavljena',
-  Archived: 'Arhivirana',
+  InReview: 'Na pregledu',
 }
 
 export function draftStatusLabel(status: DraftStatus): string {
   return DRAFT_STATUS_LABELS[status]
 }
 
+export function isDraftStatus(value: unknown): value is DraftStatus {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(DRAFT_STATUS_LABELS, value)
+}
+
+export function isLabType(value: unknown): value is LabType {
+  return LAB_TYPES.some(labType => labType.value === value)
+}
+
 export type CreateDraftData = {
+  labId?: string
   title: string
   goal: string
   type: LabType
