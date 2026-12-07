@@ -14,6 +14,8 @@ public sealed record TemplateResponse(Guid Id, string Name, string Title, string
 
 public sealed record TemplateListResponse(IReadOnlyList<TemplateResponse> Templates, string CorrelationId);
 
+public sealed record LabStepDto(int SequenceOrder, string Title, string Instruction);
+
 public sealed record DraftResponse(
     Guid Id,
     Guid LabId,
@@ -24,18 +26,19 @@ public sealed record DraftResponse(
     string Title,
     string Goal,
     string Type,
+    IReadOnlyList<LabStepDto> Steps,
     string CorrelationId);
 
 public sealed record AuthoringErrorResponse(string Error, string CorrelationId);
 
 //the server assigns the draft id, owner, status and initial version; LabId is the id of an existing laboratory (LAB)
-public sealed record CreateDraftRequest(Guid? LabId, string? Title, string? Goal, string? Type);
+public sealed record CreateDraftRequest(Guid? LabId, string? Title, string? Goal, string? Type, IReadOnlyList<LabStepDto>? Steps = null);
 
 //copying a template needs the laboratory the new draft belongs to
 public sealed record CopyTemplateRequest(Guid? LabId);
 
 //ExpectedVersion identifies the draft version the author last loaded
-public sealed record UpdateDraftRequest(string? Title, string? Goal, string? Type, int ExpectedVersion);
+public sealed record UpdateDraftRequest(string? Title, string? Goal, string? Type, int ExpectedVersion, IReadOnlyList<LabStepDto>? Steps = null);
 
 //each item uses the existing draft response shared with AUT-06
 public sealed record DraftListResponse(IReadOnlyList<DraftResponse> Drafts, string CorrelationId);
@@ -58,14 +61,20 @@ public static class AuthoringEndpoints
         return app;
     }
 
-    public static async Task<IResult> CreateDraftAsync([FromBody] CreateDraftRequest? request, HttpContext context, [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver, AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts, CancellationToken cancellationToken)
+    public static async Task<IResult> CreateDraftAsync(
+        [FromBody] CreateDraftRequest? request,
+        HttpContext context,
+        [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
+        CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
-        var(denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision,
-            AuthoringActions.DraftCreate, null, correlationId, cancellationToken);
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftCreate, null, correlationId, cancellationToken);
 
-        if(denied is not null) return denied;
+        if (denied is not null) return denied;
 
         if (request is null || !Enum.TryParse<LabType>(request.Type, out var type) || !Enum.IsDefined(type))
         {
@@ -73,11 +82,9 @@ public static class AuthoringEndpoints
         }
 
         //invalid content is an expected failure of the request, not an exception
-        var created = LabContent.Create(request.Title, request.Goal, type);
-        if (created is not AuthoringResult<LabContent>.Success { value: var content })
-        {
-            return MapError(CodeOf(created), correlationId);
-        }
+        var builtCreate = TryBuildContent(request.Title, request.Goal, request.Type, request.Steps, correlationId);
+        if (builtCreate.Error is not null) return builtCreate.Error;
+        var content = builtCreate.Content!;
 
         var result = await drafts.CreateDraftAsync(actorId, request.LabId ?? Guid.Empty, content, cancellationToken);
 
@@ -104,15 +111,22 @@ public static class AuthoringEndpoints
         };
     }
 
-    public static async Task<IResult> GetDraftAsync(Guid draftId, HttpContext context, [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
-                                                        AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts, CancellationToken cancellationToken)
+    public static async Task<IResult> GetDraftAsync(
+        Guid draftId,
+        HttpContext context,
+        [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
+        CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
         //check authoring access for the requested draft
-        var(denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision, AuthoringActions.DraftRead, new ResourceRef(AuthoringActions.DraftResourceType, draftId.ToString("D")), correlationId, cancellationToken);
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftRead,
+            new ResourceRef(AuthoringActions.DraftResourceType, draftId.ToString("D")), correlationId, cancellationToken);
 
-        if(denied is not null) return denied;
+        if (denied is not null) return denied;
 
         var result = await drafts.GetDraftAsync(actorId, draftId, cancellationToken);
 
@@ -120,23 +134,25 @@ public static class AuthoringEndpoints
         return result switch
         {
             AuthoringResult<LabDraft>.Success success => Results.Ok(ToResponse(success.value, correlationId)),
-            AuthoringResult<LabDraft>.Failure{ code: AuthoringErrorCodes.NotFound } => Error(StatusCodes.Status404NotFound, "draft_not_found", correlationId),
-            AuthoringResult<LabDraft>.Failure{ code: AuthoringErrorCodes.Forbidden } => Error(StatusCodes.Status403Forbidden, "forbidden", correlationId),
+            AuthoringResult<LabDraft>.Failure { code: AuthoringErrorCodes.NotFound } => Error(StatusCodes.Status404NotFound, "draft_not_found", correlationId),
+            AuthoringResult<LabDraft>.Failure { code: AuthoringErrorCodes.Forbidden } => Error(StatusCodes.Status403Forbidden, "forbidden", correlationId),
             _ => Error(StatusCodes.Status500InternalServerError, "internal_error", correlationId)
-        }        ;
+        };
     }
 
-
-        public static async Task<IResult> UpdateDraftAsync(
-        Guid draftId, [FromBody] UpdateDraftRequest? request, HttpContext context,
+    public static async Task<IResult> UpdateDraftAsync(
+        Guid draftId,
+        [FromBody] UpdateDraftRequest? request,
+        HttpContext context,
         [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
-        AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
         CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
-        var (denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision,
-            AuthoringActions.DraftEdit,
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftEdit,
             new ResourceRef(AuthoringActions.DraftResourceType, draftId.ToString("D")),
             correlationId, cancellationToken);
 
@@ -148,11 +164,9 @@ public static class AuthoringEndpoints
             return Error(StatusCodes.Status400BadRequest, "invalid_request", correlationId);
         }
 
-        var created = LabContent.Create(request.Title, request.Goal, type);
-        if (created is not AuthoringResult<LabContent>.Success { value: var content })
-        {
-            return MapError(CodeOf(created), correlationId);
-        }
+        var builtUpdate = TryBuildContent(request.Title, request.Goal, request.Type, request.Steps, correlationId);
+        if (builtUpdate.Error is not null) return builtUpdate.Error;
+        var content = builtUpdate.Content!;
 
         var result = await drafts.EditDraftAsync(
             actorId, draftId, request.ExpectedVersion, content, cancellationToken);
@@ -178,12 +192,17 @@ public static class AuthoringEndpoints
         };
     }
 
-    public static async Task<IResult> ListDraftAsync(HttpContext context, [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver, AuthoringAccessDecision accessDecision, [FromServices] DraftService drafts, CancellationToken cancellationToken)
+    public static async Task<IResult> ListDraftAsync(
+        HttpContext context,
+        [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
+        AuthoringAccessDecision accessDecision,
+        [FromServices] DraftService drafts,
+        CancellationToken cancellationToken)
     {
         var correlationId = context.TraceIdentifier;
 
-        var (denied, actorId) = await AuthorizeAsync(context, subjectResolver, accessDecision,
-            AuthoringActions.DraftList, null, correlationId, cancellationToken);
+        var (denied, actorId) = await AuthorizeAsync(
+            context, subjectResolver, accessDecision, AuthoringActions.DraftList, null, correlationId, cancellationToken);
 
         if (denied is not null) return denied;
 
@@ -203,9 +222,9 @@ public static class AuthoringEndpoints
             _ => Error(StatusCodes.Status500InternalServerError, "internal_error", correlationId)
         };
     }
+
     public static async Task<IResult> ListTemplatesAsync(
         HttpContext context,
-        //IRequestSubjectResolver subjectResolver,
         [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
         AuthoringAccessDecision accessDecision,
         [FromServices] TemplateCatalogService catalog,
@@ -232,7 +251,6 @@ public static class AuthoringEndpoints
     public static async Task<IResult> CopyTemplateAsync(
         Guid templateId,
         HttpContext context,
-        //IRequestSubjectResolver subjectResolver,
         [FromKeyedServices("AuthoringSession")] IRequestSubjectResolver subjectResolver,
         AuthoringAccessDecision accessDecision,
         [FromServices] DraftService drafts,
@@ -311,6 +329,54 @@ public static class AuthoringEndpoints
         new(t.Id, t.Name, t.Content.Title, t.Content.Goal, t.Content.Type.ToString());
 
     private static DraftResponse ToResponse(LabDraft d, string correlationId) =>
-        new(d.Id, d.LabId, d.SourceTemplateId, d.OwnerId, d.Status.ToString(), d.Version,
-            d.Content.Title, d.Content.Goal, d.Content.Type.ToString(), correlationId);
+        new(
+            d.Id,
+            d.LabId,
+            d.SourceTemplateId,
+            d.OwnerId,
+            d.Status.ToString(),
+            d.Version,
+            d.Content.Title,
+            d.Content.Goal,
+            d.Content.Type.ToString(),
+            d.Content.Steps.Select(s => new LabStepDto(s.SequenceOrder, s.Title, s.Instruction)).ToList(),
+            correlationId);
+
+    private static (LabContent? Content, IResult? Error) TryBuildContent(
+    string? title,
+    string? goal,
+    string? rawType,
+    IReadOnlyList<LabStepDto>? stepDtos,
+    string correlationId)
+    {
+        if (!Enum.TryParse<LabType>(rawType, out var type) || !Enum.IsDefined(type))
+        {
+            return (null, Error(StatusCodes.Status400BadRequest, "invalid_request", correlationId));
+        }
+
+        LabStep[]? steps = null;
+        if (stepDtos is not null)
+        {
+            try
+            {
+                steps = stepDtos
+                    .Select(s => s is null
+                        ? throw new DomainRuleException(AuthoringErrorCodes.InvalidStepSequence)
+                        : LabStep.Create(s.SequenceOrder, s.Title, s.Instruction))
+                    .ToArray();
+            }
+            catch (DomainRuleException)
+            {
+                return (null, Error(StatusCodes.Status400BadRequest, "invalid_request", correlationId));
+            }
+        }
+
+        var created = LabContent.Create(title, goal, type, steps);
+        if (created is not AuthoringResult<LabContent>.Success { value: var content })
+        {
+            return (null, MapError(CodeOf(created), correlationId));
+        }
+
+        return (content, null);
+    }
 }

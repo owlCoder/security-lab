@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
@@ -6,22 +7,17 @@ using Platform.Authoring.Domain;
 
 namespace Platform.Authoring.Infrastructure.Persistence;
 
-/// <summary>
-/// PostgreSQL implementation of <see cref="IDraftRepository"/> (AUT-01, AUT-06). Same contract as
-/// <see cref="InMemoryDraftStore"/>: duplicate ids and stale saves fail with CONFLICT, a missing draft on save
-/// fails with NOT_FOUND. Nothing is thrown or caught for these cases: the insert is
-/// <c>INSERT ... ON CONFLICT DO NOTHING</c> (rows affected tells whether it happened), and the stale-save check is
-/// one conditional UPDATE, so two concurrent edits cannot both win.
-/// </summary>
 internal sealed class PostgresDraftRepository(AuthoringDbContext db) : IDraftRepository
 {
     private const string InsertSql =
         $"""
         INSERT INTO "{AuthoringDbContext.Schema}"."drafts"
-            ("Id", "OwnerId", "LabId", "SourceTemplateId", "Status", "Title", "Goal", "LabType", "Version")
-        VALUES (@id, @ownerId, @labId, @sourceTemplateId, @status, @title, @goal, @labType, @version)
+            ("Id", "OwnerId", "LabId", "SourceTemplateId", "Status", "Title", "Goal", "LabType", "Version", "StepsJson")
+        VALUES (@id, @ownerId, @labId, @sourceTemplateId, @status, @title, @goal, @labType, @version, @stepsJson)
         ON CONFLICT DO NOTHING
         """;
+
+    private sealed record StoredStepDto(int SequenceOrder, string Title, string Instruction);
 
     public async Task<AuthoringResult<LabDraft>> GetAsync(Guid id, CancellationToken ct = default)
     {
@@ -31,7 +27,6 @@ internal sealed class PostgresDraftRepository(AuthoringDbContext db) : IDraftRep
             : ToDomain(row);
     }
 
-    /// <summary>The caller's own drafts, ordered by id so that the order is the same on every call.</summary>
     public async Task<AuthoringResult<IReadOnlyList<LabDraft>>> ListByOwnerAsync(Guid ownerId, CancellationToken ct = default)
     {
         var rows = await db.Drafts.AsNoTracking()
@@ -56,9 +51,9 @@ internal sealed class PostgresDraftRepository(AuthoringDbContext db) : IDraftRep
             new NpgsqlParameter("goal", NpgsqlDbType.Text) { Value = row.Goal },
             new NpgsqlParameter("labType", NpgsqlDbType.Integer) { Value = row.LabType },
             new NpgsqlParameter("version", NpgsqlDbType.Integer) { Value = row.Version },
+            new NpgsqlParameter("stepsJson", NpgsqlDbType.Text) { Value = row.StepsJson },
         }, ct);
 
-        // 0 rows: a draft with this id (or this lab id) already exists. An existing draft is never overwritten.
         return inserted == 1
             ? new AuthoringResult.Success()
             : new AuthoringResult.Failure(AuthoringErrorCodes.Conflict);
@@ -66,6 +61,8 @@ internal sealed class PostgresDraftRepository(AuthoringDbContext db) : IDraftRep
 
     public async Task<AuthoringResult> SaveAsync(LabDraft draft, int previousVersion, CancellationToken ct = default)
     {
+        var stepsJson = SerializeSteps(draft.Content.Steps);
+
         var updated = await db.Drafts
             .Where(d => d.Id == draft.Id && d.Version == previousVersion)
             .ExecuteUpdateAsync(set => set
@@ -73,7 +70,8 @@ internal sealed class PostgresDraftRepository(AuthoringDbContext db) : IDraftRep
                 .SetProperty(d => d.Title, draft.Content.Title)
                 .SetProperty(d => d.Goal, draft.Content.Goal)
                 .SetProperty(d => d.LabType, (int)draft.Content.Type)
-                .SetProperty(d => d.Version, draft.Version), ct);
+                .SetProperty(d => d.Version, draft.Version)
+                .SetProperty(d => d.StepsJson, stepsJson), ct);
 
         if (updated == 1) return new AuthoringResult.Success();
 
@@ -92,10 +90,37 @@ internal sealed class PostgresDraftRepository(AuthoringDbContext db) : IDraftRep
         Goal = d.Content.Goal,
         LabType = (int)d.Content.Type,
         Version = d.Version,
+        StepsJson = SerializeSteps(d.Content.Steps),
     };
 
-    // Goes through the domain factories, so a corrupted row cannot produce an invalid draft: it is a failure result.
-    private static AuthoringResult<LabDraft> ToDomain(DraftRow r) =>
-        LabContent.Create(r.Title, r.Goal, (LabType)r.LabType).Bind(content =>
+    private static string SerializeSteps(IReadOnlyList<LabStep> steps) =>
+        JsonSerializer.Serialize(steps.Select(s => new StoredStepDto(s.SequenceOrder, s.Title, s.Instruction)).ToArray());
+
+    private static AuthoringResult<LabDraft> ToDomain(DraftRow r)
+    {
+        List<LabStep> steps;
+        try
+        {
+            var rawSteps = string.IsNullOrWhiteSpace(r.StepsJson)
+                ? Array.Empty<StoredStepDto>()
+                : JsonSerializer.Deserialize<StoredStepDto[]>(r.StepsJson) ?? Array.Empty<StoredStepDto>();
+
+            steps = new List<LabStep>(rawSteps.Length);
+            foreach (var s in rawSteps)
+            {
+                steps.Add(LabStep.Create(s.SequenceOrder, s.Title, s.Instruction));
+            }
+        }
+        catch (DomainRuleException ex)
+        {
+            return new AuthoringResult<LabDraft>.Failure(ex.Code);
+        }
+        catch (JsonException)
+        {
+            return new AuthoringResult<LabDraft>.Failure(AuthoringErrorCodes.InvalidStepSequence);
+        }
+
+        return LabContent.Create(r.Title, r.Goal, (LabType)r.LabType, steps).Bind(content =>
             LabDraft.Rehydrate(r.Id, r.OwnerId, r.SourceTemplateId, (DraftStatus)r.Status, content, r.Version, r.LabId));
+    }
 }

@@ -330,6 +330,44 @@ public sealed class PostgresDraftRepositoryTests
         Assert.That(read.LabId, Is.EqualTo(draft.LabId));
     }
 
+    [Test]
+    public async Task Steps_round_trip_across_create_read_and_update()
+    {
+        var initialSteps = new[]
+        {
+        LabStep.Create(1, "Inspect logs", "Check auth.log for failed logins."),
+        LabStep.Create(2, "Block IP", "Add firewall rule for offending source.")
+    };
+
+        var initialContent = LabContent.Create("Incident lab", "Investigate brute force", LabType.LogAnalysis, initialSteps).Value();
+        var draft = await AddNewDraftAsync(initialContent);
+
+        var createdRead = (await ReadAsync(draft.Id))!;
+        Assert.That(createdRead.Content.Steps.Count, Is.EqualTo(2));
+        Assert.That(createdRead.Content.Steps[0].Title, Is.EqualTo("Inspect logs"));
+        Assert.That(createdRead.Content.Steps[1].SequenceOrder, Is.EqualTo(2));
+
+        var updatedSteps = new[]
+        {
+        LabStep.Create(1, "Inspect logs", "Filter by timestamp window."),
+        LabStep.Create(2, "Rotate credentials", "Revoke compromised API key."),
+        LabStep.Create(3, "Verify alert", "Confirm monitoring rule triggers.")
+    };
+        var updatedContent = LabContent.Create("Incident lab v2", "Contain and verify", LabType.LogAnalysis, updatedSteps).Value();
+
+        Assert.That(createdRead.Edit(updatedContent, expectedVersion: 1).Value(), Is.True);
+        await using (var db = OpenContext())
+        {
+            (await new PostgresDraftRepository(db).SaveAsync(createdRead, previousVersion: 1)).AssertSuccess();
+        }
+
+        var finalRead = (await ReadAsync(draft.Id))!;
+        Assert.That(finalRead.Version, Is.EqualTo(2));
+        Assert.That(finalRead.Content.Steps.Count, Is.EqualTo(3));
+        Assert.That(finalRead.Content.Steps[1].Title, Is.EqualTo("Rotate credentials"));
+        Assert.That(finalRead.Content.Steps[2].Instruction, Is.EqualTo("Confirm monitoring rule triggers."));
+    }
+
     private async Task<int> CountRowsAsync()
     {
         await using var db = OpenContext();
@@ -346,3 +384,5 @@ public sealed class PostgresDraftRepositoryTests
         public bool IsAllowed(Guid actorId, AuthoringAction action, Guid? resourceId) => false;
     }
 }
+
+
